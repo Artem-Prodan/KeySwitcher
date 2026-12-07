@@ -1,4 +1,6 @@
-from core.converter import convert_text
+import time
+
+from services.conversion import convert_selection
 
 
 def main():
@@ -7,18 +9,24 @@ def main():
 
     source_layout = input("Source layout: ")
     target_layout = input("Target layout: ")
-    text = input("Enter text: ")
+
+    print("Select text in another application.")
+    print("Conversion will start in 5 seconds.")
+
+    time.sleep(5)
 
     try:
-        result = convert_text(
-            text,
+        success = convert_selection(
             source_layout,
             target_layout
         )
 
-        print(f"Result: {result}")
+        if success:
+            print("Conversion completed.")
+        else:
+            print("Conversion was cancelled.")
 
-    except ValueError as error:
+    except Exception as error:
         print(f"Error: {error}")
 
 
