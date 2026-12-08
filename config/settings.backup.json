@@ -1,0 +1,24 @@
+{
+    "hotkeys": {
+        "en_to_ru": {
+            "enabled": true,
+            "modifiers": ["ctrl", "shift"],
+            "key": "0xE2"
+        },
+        "ru_to_en": {
+            "enabled": true,
+            "modifiers": ["ctrl", "alt"],
+            "key": "0xE2"
+        },
+        "exit": {
+            "enabled": true,
+            "modifiers": ["ctrl", "shift"],
+            "key": "0x7A"
+        }
+    },
+    "timing": {
+        "copy_timeout": 2.0,
+        "paste_delay": 0.5,
+        "key_release_timeout": 2.0
+    }
+}
