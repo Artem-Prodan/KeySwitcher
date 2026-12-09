@@ -1,3 +1,4 @@
+# Loads, validates and saves application settings.
 import json
 import math
 from copy import deepcopy
@@ -30,10 +31,24 @@ DEFAULT_SETTINGS = {
         "paste_delay": 0.5,
         "key_release_timeout": 2.0,
     },
+    "logging": {
+        "level": "INFO",
+        "file_enabled": True,
+        "max_bytes": 1_048_576,
+        "backup_count": 3,
+    },
 }
 
 
 VALID_MODIFIERS = {"ctrl", "shift", "alt", "win"}
+
+VALID_LOG_LEVELS = {
+    "DEBUG",
+    "INFO",
+    "WARNING",
+    "ERROR",
+    "CRITICAL",
+}
 
 
 def validate_settings(settings: dict) -> None:
@@ -87,6 +102,49 @@ def validate_settings(settings: dict) -> None:
         ):
             raise ValueError(f"Invalid timing value: {name}")
 
+    logging_settings = settings["logging"]
+
+    if logging_settings["level"] not in VALID_LOG_LEVELS:
+        raise ValueError("Invalid logging level.")
+
+    if type(logging_settings["file_enabled"]) is not bool:
+        raise ValueError("Invalid file logging setting.")
+
+    max_bytes = logging_settings["max_bytes"]
+
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("Invalid maximum log file size.")
+
+    backup_count = logging_settings["backup_count"]
+
+    if type(backup_count) is not int or backup_count < 1:
+        raise ValueError("Invalid log backup count.")
+
+
+def merge_settings(
+    defaults: dict,
+    custom: dict
+) -> dict:
+
+    result = deepcopy(defaults)
+
+    for key, value in custom.items():
+
+        if (
+            key in result
+            and isinstance(result[key], dict)
+            and isinstance(value, dict)
+        ):
+            result[key] = merge_settings(
+                result[key],
+                value
+            )
+
+        else:
+            result[key] = deepcopy(value)
+
+    return result
+
 
 def save_settings(settings: dict) -> None:
     validate_settings(settings)
@@ -116,14 +174,24 @@ def load_settings() -> dict:
             "r",
             encoding="utf-8"
         ) as file:
-            settings = json.load(file)
+            custom_settings = json.load(file)
+
+        if not isinstance(custom_settings, dict):
+            raise ValueError(
+                "Settings must contain a JSON object."
+            )
+
+        settings = merge_settings(
+            DEFAULT_SETTINGS,
+            custom_settings
+        )
 
         validate_settings(settings)
 
         return settings
 
-    except (ValueError, KeyError, TypeError) as error:
-        print(f"Invalid settings: {error}")
+    except (ValueError, KeyError, TypeError, OSError):
+        print("Invalid or unavailable settings.")
         print("Using default settings.")
 
         return deepcopy(DEFAULT_SETTINGS)

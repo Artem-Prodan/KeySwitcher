@@ -2,15 +2,25 @@ from unittest.mock import patch
 
 import pytest
 
-from services.conversion import convert_selection
+from services.conversion import (
+    convert_selection,
+    ConversionStatus,
+)
+
+from system.clipboard import (
+    ClipboardUnavailableError,
+    UnsupportedClipboardFormatError,
+    ClipboardConflictError,
+    ClipboardRestoreError,
+)
 
 
 @pytest.fixture
 def mocked_system():
     with (
-        patch("services.conversion.save_clipboard") as save,
+        patch("services.conversion.save_clipboard_snapshot") as save,
         patch("services.conversion.restore_clipboard") as restore,
-        patch("services.conversion.get_clipboard_text") as read,
+        patch("services.conversion.read_clipboard_text_snapshot") as read,
         patch("services.conversion.set_clipboard_text") as write,
         patch("services.conversion.get_clipboard_sequence") as sequence,
         patch("services.conversion.wait_for_clipboard_change") as wait,
@@ -19,9 +29,18 @@ def mocked_system():
         patch("services.conversion.win32gui.GetForegroundWindow") as window,
         patch("services.conversion.time.sleep") as sleep,
     ):
-        save.return_value = {13: "Original clipboard"}
-        read.return_value = "ghbdtn"
-        sequence.return_value = 1
+        save.return_value = (
+            {13: "Original clipboard"},
+            10
+        )
+
+        read.return_value = ("ghbdtn", 11)
+
+        write.return_value = 12
+
+        sequence.side_effect = [10, 11, 12]
+
+        restore.return_value = True
         wait.return_value = True
         window.return_value = 100
 
@@ -40,22 +59,33 @@ def mocked_system():
 
 
 def test_successful_conversion(mocked_system):
-    assert convert_selection("en", "ru") is True
+    result = convert_selection("en", "ru")
+
+    assert result.success
+    assert result.status == ConversionStatus.SUCCESS
 
     mocked_system["save"].assert_called_once()
     mocked_system["copy"].assert_called_once()
-    mocked_system["write"].assert_called_once_with("привет")
+
+    mocked_system["write"].assert_called_once_with(
+        "привет",
+        expected_sequence=11
+    )
+
     mocked_system["paste"].assert_called_once()
 
     mocked_system["restore"].assert_called_once_with(
-        {13: "Original clipboard"}
+        {13: "Original clipboard"},
+        expected_sequence=12
     )
 
 
 def test_copy_timeout(mocked_system):
     mocked_system["wait"].return_value = False
 
-    assert convert_selection("en", "ru") is False
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.COPY_TIMEOUT
 
     mocked_system["write"].assert_not_called()
     mocked_system["paste"].assert_not_called()
@@ -63,47 +93,47 @@ def test_copy_timeout(mocked_system):
 
 
 def test_empty_selection(mocked_system):
-    mocked_system["read"].return_value = None
+    mocked_system["read"].return_value = (None, 11)
 
-    assert convert_selection("en", "ru") is False
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.NO_TEXT
 
     mocked_system["paste"].assert_not_called()
-    mocked_system["restore"].assert_called_once()
+
+    mocked_system["restore"].assert_called_once_with(
+        {13: "Original clipboard"},
+        expected_sequence=11
+    )
 
 
 def test_unchanged_text(mocked_system):
-    mocked_system["read"].return_value = "123"
+    mocked_system["read"].return_value = ("123", 11)
 
-    assert convert_selection("en", "ru") is False
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.UNCHANGED_TEXT
 
     mocked_system["write"].assert_not_called()
-    mocked_system["paste"].assert_not_called()
-    mocked_system["restore"].assert_called_once()
-
-
-def test_clipboard_restored_after_error(mocked_system):
-    mocked_system["write"].side_effect = RuntimeError(
-        "Clipboard error"
-    )
-
-    with pytest.raises(RuntimeError):
-        convert_selection("en", "ru")
-
     mocked_system["paste"].assert_not_called()
     mocked_system["restore"].assert_called_once()
 
 
 def test_unsupported_clipboard_format(mocked_system):
-    mocked_system["save"].side_effect = RuntimeError(
-        "Unsupported clipboard format"
+    mocked_system["save"].side_effect = (
+        UnsupportedClipboardFormatError(
+            "Unsupported clipboard format"
+        )
     )
 
-    with pytest.raises(RuntimeError):
-        convert_selection("en", "ru")
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.UNSUPPORTED_FORMAT
 
     mocked_system["copy"].assert_not_called()
     mocked_system["write"].assert_not_called()
     mocked_system["paste"].assert_not_called()
+    mocked_system["restore"].assert_not_called()
 
 
 def test_active_window_changed(mocked_system):
@@ -113,8 +143,191 @@ def test_active_window_changed(mocked_system):
         200,
     ]
 
-    assert convert_selection("en", "ru") is False
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.WINDOW_CHANGED
 
     mocked_system["write"].assert_not_called()
     mocked_system["paste"].assert_not_called()
     mocked_system["restore"].assert_called_once()
+
+
+def test_no_active_window(mocked_system):
+    mocked_system["window"].return_value = 0
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.NO_ACTIVE_WINDOW
+
+    mocked_system["save"].assert_not_called()
+    mocked_system["copy"].assert_not_called()
+
+
+def test_invalid_conversion_direction(mocked_system):
+    result = convert_selection("en", "unknown")
+
+    assert result.status == ConversionStatus.INVALID_DIRECTION
+
+    mocked_system["save"].assert_not_called()
+
+
+def test_clipboard_unavailable(mocked_system):
+    mocked_system["save"].side_effect = (
+        ClipboardUnavailableError(
+            "Clipboard unavailable"
+        )
+    )
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.CLIPBOARD_UNAVAILABLE
+
+    mocked_system["copy"].assert_not_called()
+
+
+def test_clipboard_changed_before_copy(mocked_system):
+    mocked_system["sequence"].side_effect = None
+    mocked_system["sequence"].return_value = 99
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
+
+    mocked_system["copy"].assert_not_called()
+    mocked_system["restore"].assert_not_called()
+
+
+def test_clipboard_changed_while_reading(mocked_system):
+    mocked_system["read"].return_value = (
+        "Different clipboard content",
+        99
+    )
+
+    mocked_system["restore"].return_value = False
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
+
+    mocked_system["write"].assert_not_called()
+    mocked_system["paste"].assert_not_called()
+
+    mocked_system["restore"].assert_called_once_with(
+        {13: "Original clipboard"},
+        expected_sequence=11
+    )
+
+
+def test_clipboard_changed_before_writing(mocked_system):
+    mocked_system["write"].side_effect = (
+        ClipboardConflictError(
+            "Clipboard changed before writing"
+        )
+    )
+
+    mocked_system["restore"].return_value = False
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
+
+    mocked_system["paste"].assert_not_called()
+
+
+def test_clipboard_changed_before_pasting(mocked_system):
+    mocked_system["sequence"].side_effect = [
+        10,
+        11,
+        99,
+    ]
+
+    mocked_system["restore"].return_value = False
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
+
+    mocked_system["paste"].assert_not_called()
+
+
+def test_clipboard_restoration_conflict(mocked_system):
+    mocked_system["restore"].return_value = False
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
+
+    mocked_system["paste"].assert_called_once()
+
+
+def test_clipboard_restoration_failure(mocked_system):
+    mocked_system["restore"].side_effect = (
+        ClipboardRestoreError(
+            "Restoration failed"
+        )
+    )
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.RESTORE_FAILED
+
+
+def test_clipboard_restored_after_paste_error(mocked_system):
+    mocked_system["paste"].side_effect = RuntimeError(
+        "Paste failed"
+    )
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.SYSTEM_ERROR
+
+    mocked_system["restore"].assert_called_once_with(
+        {13: "Original clipboard"},
+        expected_sequence=12
+    )
+
+
+def test_clipboard_write_failure(mocked_system):
+    mocked_system["write"].side_effect = RuntimeError(
+        "Clipboard write failed"
+    )
+
+    result = convert_selection("en", "ru")
+
+    assert result.status == ConversionStatus.RESTORE_FAILED
+
+    mocked_system["paste"].assert_not_called()
+
+
+def test_busy_conversion(mocked_system):
+    with patch(
+        "services.conversion._operation_lock"
+    ) as lock:
+
+        lock.acquire.return_value = False
+
+        result = convert_selection("en", "ru")
+
+        assert result.status == ConversionStatus.BUSY
+
+        lock.release.assert_not_called()
+
+    mocked_system["copy"].assert_not_called()
+
+
+def test_lock_released_after_error(mocked_system):
+    mocked_system["save"].side_effect = RuntimeError(
+        "Unexpected error"
+    )
+
+    with patch(
+        "services.conversion._operation_lock"
+    ) as lock:
+
+        lock.acquire.return_value = True
+
+        result = convert_selection("en", "ru")
+
+        assert result.status == ConversionStatus.SYSTEM_ERROR
+
+        lock.release.assert_called_once()

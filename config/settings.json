@@ -20,5 +20,11 @@
         "copy_timeout": 2.0,
         "paste_delay": 0.5,
         "key_release_timeout": 2.0
+    },
+    "logging": {
+        "level": "INFO",
+        "file_enabled": true,
+        "max_bytes": 1048576,
+        "backup_count": 3
     }
 }

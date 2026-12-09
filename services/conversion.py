@@ -1,4 +1,7 @@
+# Coordinates clipboard-based keyboard layout conversion.
 import time
+from enum import Enum
+from dataclasses import dataclass
 from threading import Lock
 
 import win32gui
@@ -6,9 +9,13 @@ import win32gui
 from core.converter import convert_text
 
 from system.clipboard import (
-    get_clipboard_text,
+    ClipboardUnavailableError,
+    UnsupportedClipboardFormatError,
+    ClipboardConflictError,
+    ClipboardRestoreError,
+    save_clipboard_snapshot,
+    read_clipboard_text_snapshot,
     set_clipboard_text,
-    save_clipboard,
     restore_clipboard,
     get_clipboard_sequence,
     wait_for_clipboard_change,
@@ -20,8 +27,176 @@ from system.keyboard_control import (
 )
 
 
-# helps handle multiple operation's conflicts
 _operation_lock = Lock()
+
+
+class ConversionStatus(Enum):
+    SUCCESS = "success"
+    BUSY = "busy"
+    NO_ACTIVE_WINDOW = "no_active_window"
+    WINDOW_CHANGED = "window_changed"
+    COPY_TIMEOUT = "copy_timeout"
+    NO_TEXT = "no_text"
+    UNCHANGED_TEXT = "unchanged_text"
+    INVALID_DIRECTION = "invalid_direction"
+    CLIPBOARD_UNAVAILABLE = "clipboard_unavailable"
+    UNSUPPORTED_FORMAT = "unsupported_format"
+    CLIPBOARD_CONFLICT = "clipboard_conflict"
+    RESTORE_FAILED = "restore_failed"
+    SYSTEM_ERROR = "system_error"
+
+
+@dataclass(frozen=True)
+class ConversionResult:
+    status: ConversionStatus
+    message: str
+
+    @property
+    def success(self) -> bool:
+        return self.status == ConversionStatus.SUCCESS
+
+
+def perform_conversion(
+    source_layout: str,
+    target_layout: str,
+    copy_timeout: float,
+    paste_delay: float
+) -> ConversionResult:
+
+    try:
+        convert_text("", source_layout, target_layout)
+
+    except ValueError:
+        return ConversionResult(
+            ConversionStatus.INVALID_DIRECTION,
+            "Unsupported conversion direction."
+        )
+
+    target_window = win32gui.GetForegroundWindow()
+
+    if not target_window:
+        return ConversionResult(
+            ConversionStatus.NO_ACTIVE_WINDOW,
+            "No active window."
+        )
+
+    backup, previous_sequence = save_clipboard_snapshot()
+
+    restore_sequence = None
+
+    try:
+        if win32gui.GetForegroundWindow() != target_window:
+            return ConversionResult(
+                ConversionStatus.WINDOW_CHANGED,
+                "Active window changed before copying."
+            )
+
+        if get_clipboard_sequence() != previous_sequence:
+            return ConversionResult(
+                ConversionStatus.CLIPBOARD_CONFLICT,
+                "Clipboard changed before copying."
+            )
+
+        copy_selection()
+
+        if not wait_for_clipboard_change(
+            previous_sequence,
+            timeout=copy_timeout
+        ):
+            return ConversionResult(
+                ConversionStatus.COPY_TIMEOUT,
+                "Clipboard did not change after copying."
+            )
+
+        restore_sequence = get_clipboard_sequence()
+
+        text, copied_sequence = read_clipboard_text_snapshot()
+
+        if copied_sequence != restore_sequence:
+            return ConversionResult(
+                ConversionStatus.CLIPBOARD_CONFLICT,
+                "Clipboard changed while reading."
+            )
+
+        if not text:
+            return ConversionResult(
+                ConversionStatus.NO_TEXT,
+                "Clipboard does not contain selected text."
+            )
+
+        converted_text = convert_text(
+            text,
+            source_layout,
+            target_layout
+        )
+
+        if converted_text == text:
+            return ConversionResult(
+                ConversionStatus.UNCHANGED_TEXT,
+                "Selected text does not require conversion."
+            )
+
+        if win32gui.GetForegroundWindow() != target_window:
+            return ConversionResult(
+                ConversionStatus.WINDOW_CHANGED,
+                "Active window changed before writing."
+            )
+
+        try:
+            restore_sequence = set_clipboard_text(
+                converted_text,
+                expected_sequence=copied_sequence
+            )
+
+        except ClipboardConflictError:
+            raise
+
+        except Exception as error:
+            raise ClipboardRestoreError(
+                "Clipboard write failed. "
+                "Original clipboard may require recovery."
+            ) from error
+
+        if win32gui.GetForegroundWindow() != target_window:
+            return ConversionResult(
+                ConversionStatus.WINDOW_CHANGED,
+                "Active window changed before pasting."
+            )
+
+        if get_clipboard_sequence() != restore_sequence:
+            return ConversionResult(
+                ConversionStatus.CLIPBOARD_CONFLICT,
+                "Clipboard changed before pasting."
+            )
+
+        paste_selection()
+
+        time.sleep(paste_delay)
+
+        return ConversionResult(
+            ConversionStatus.SUCCESS,
+            "Conversion completed."
+        )
+
+    finally:
+        if restore_sequence is not None:
+
+            try:
+                restored = restore_clipboard(
+                    backup,
+                    expected_sequence=restore_sequence
+                )
+
+            except Exception as error:
+                raise ClipboardRestoreError(
+                    "Failed to restore original clipboard."
+                ) from error
+
+            if not restored:
+                raise ClipboardConflictError(
+                    "Clipboard restoration skipped "
+                    "to preserve newer contents."
+                )
 
 
 def convert_selection(
@@ -29,75 +204,51 @@ def convert_selection(
     target_layout: str,
     copy_timeout: float = 2.0,
     paste_delay: float = 0.5
-) -> bool:
+) -> ConversionResult:
 
     if not _operation_lock.acquire(blocking=False):
-        return False
+        return ConversionResult(
+            ConversionStatus.BUSY,
+            "Another conversion is already running."
+        )
 
     try:
-        # Validate the conversion direction.
-        convert_text("", source_layout, target_layout)
+        return perform_conversion(
+            source_layout,
+            target_layout,
+            copy_timeout,
+            paste_delay
+        )
 
-        # Remember the active window.
-        target_window = win32gui.GetForegroundWindow()
+    except ClipboardUnavailableError:
+        return ConversionResult(
+            ConversionStatus.CLIPBOARD_UNAVAILABLE,
+            "Clipboard is unavailable."
+        )
 
-        if not target_window:
-            return False
+    except UnsupportedClipboardFormatError as error:
+        return ConversionResult(
+            ConversionStatus.UNSUPPORTED_FORMAT,
+            str(error)
+        )
 
-        # Save the original clipboard.
-        backup = save_clipboard()
-        previous_sequence = get_clipboard_sequence()
+    except ClipboardConflictError as error:
+        return ConversionResult(
+            ConversionStatus.CLIPBOARD_CONFLICT,
+            str(error)
+        )
 
-        restore_required = False
+    except ClipboardRestoreError as error:
+        return ConversionResult(
+            ConversionStatus.RESTORE_FAILED,
+            str(error)
+        )
 
-        try:
-            if win32gui.GetForegroundWindow() != target_window:
-                return False
-
-            # Copy the selected text.
-            copy_selection()
-
-            if not wait_for_clipboard_change(
-                previous_sequence,
-                timeout=copy_timeout
-            ):
-                return False
-
-            restore_required = True
-
-            text = get_clipboard_text()
-
-            if not text:
-                return False
-
-            # Convert the selected text.
-            result = convert_text(
-                text,
-                source_layout,
-                target_layout
-            )
-
-            if result == text:
-                return False
-
-            # Make sure the target window is still active.
-            if win32gui.GetForegroundWindow() != target_window:
-                return False
-
-            # Place the converted text into the clipboard.
-            set_clipboard_text(result)
-
-            # Replace the selected text.
-            paste_selection()
-
-            # Give the target application time to paste.
-            time.sleep(paste_delay)
-
-            return True
-
-        finally:
-            if restore_required:
-                restore_clipboard(backup)
+    except Exception as error:
+        return ConversionResult(
+            ConversionStatus.SYSTEM_ERROR,
+            f"Unexpected system error: {type(error).__name__}"
+        )
 
     finally:
         _operation_lock.release()

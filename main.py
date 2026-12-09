@@ -1,6 +1,12 @@
+# Application entry point and Windows hotkey message loop.
 from config.settings import load_settings
 
-from services.conversion import convert_selection
+from services.conversion import (
+    convert_selection,
+    ConversionStatus,
+)
+
+from services.logging_setup import setup_logging
 
 from system.hotkey import (
     MODIFIER_KEYS,
@@ -27,11 +33,32 @@ CONVERSION_DIRECTIONS = {
 }
 
 
+INFORMATIONAL_STATUSES = {
+    ConversionStatus.SUCCESS,
+    ConversionStatus.UNCHANGED_TEXT,
+    ConversionStatus.NO_TEXT,
+    ConversionStatus.COPY_TIMEOUT,
+}
+
+
+ERROR_STATUSES = {
+    ConversionStatus.RESTORE_FAILED,
+    ConversionStatus.SYSTEM_ERROR,
+    ConversionStatus.INVALID_DIRECTION,
+}
+
+
 def main():
     registered_hotkeys = []
 
+    logger = setup_logging(file_enabled=False)
+
     try:
         settings = load_settings()
+
+        logger = setup_logging(
+            **settings["logging"]
+        )
 
         hotkeys = settings["hotkeys"]
         timing = settings["timing"]
@@ -61,12 +88,14 @@ def main():
                 hotkey["modifiers"]
             )
 
-            print(
-                f"Registered: {action} "
-                f"({modifier_names} + {hotkey['key']})"
+            logger.info(
+                "Registered: %s (%s + %s)",
+                action,
+                modifier_names,
+                hotkey["key"]
             )
 
-        print("KeySwitcher is running.", flush=True)
+        logger.info("KeySwitcher is running.")
 
         # Windows message loop.
         while True:
@@ -75,26 +104,30 @@ def main():
             if hotkey_id is None:
                 break
 
-            print(
-                f"[DEBUG] Hotkey received: {hotkey_id}",
-                flush=True
+            logger.debug(
+                "Hotkey received: %s",
+                hotkey_id
             )
 
             action = HOTKEY_ACTIONS.get(hotkey_id)
 
             if action == "exit":
+                logger.info("Exit hotkey received.")
                 break
 
             if action not in CONVERSION_DIRECTIONS:
+                logger.debug("Unknown hotkey ignored.")
                 continue
 
             hotkey = hotkeys[action]
 
-            # Wait for the registered keys to be released.
+            if not hotkey["enabled"]:
+                continue
+
             keys = [parse_key(hotkey["key"])]
 
-            for modifier in hotkey["modifiers"]:
-                keys.extend(MODIFIER_KEYS[modifier])
+            for modifier_keys in MODIFIER_KEYS.values():
+                keys.extend(modifier_keys)
 
             released = wait_for_keys_release(
                 *keys,
@@ -102,42 +135,60 @@ def main():
             )
 
             if not released:
-                print("Hotkey release timeout.")
+                logger.warning("Hotkey release timeout.")
                 continue
 
             source, target = CONVERSION_DIRECTIONS[action]
 
-            try:
-                success = convert_selection(
-                    source,
-                    target,
-                    copy_timeout=timing["copy_timeout"],
-                    paste_delay=timing["paste_delay"]
+            result = convert_selection(
+                source,
+                target,
+                copy_timeout=timing["copy_timeout"],
+                paste_delay=timing["paste_delay"]
+            )
+
+            if result.status in INFORMATIONAL_STATUSES:
+                logger.info(
+                    "%s: %s",
+                    result.status.value,
+                    result.message
                 )
 
-                if success:
-                    print("Conversion completed.")
-                else:
-                    print("Conversion cancelled.")
+            elif result.status in ERROR_STATUSES:
+                logger.error(
+                    "%s: %s",
+                    result.status.value,
+                    result.message
+                )
 
-            except Exception as error:
-                print(f"Conversion error: {error}")
+            else:
+                logger.warning(
+                    "%s: %s",
+                    result.status.value,
+                    result.message
+                )
 
     except KeyboardInterrupt:
-        pass
+        logger.info("Application interrupted.")
 
     except Exception as error:
-        print(f"Application error: {error}")
+        logger.error(
+            "Application error: %s",
+            type(error).__name__
+        )
 
     finally:
         for hotkey_id in registered_hotkeys:
             try:
                 unregister_hotkey(hotkey_id)
 
-            except OSError as error:
-                print(f"Hotkey cleanup error: {error}")
+            except OSError:
+                logger.warning(
+                    "Failed to unregister hotkey: %s",
+                    hotkey_id
+                )
 
-        print("KeySwitcher stopped.")
+        logger.info("KeySwitcher stopped.")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,10 @@ __pycache__/
 logs/
 *.log
 
+# Temporary and backup settings
+config/settings.tmp
+config/settings.backup.json
+
 # Build output
 build/
 dist/

@@ -164,3 +164,137 @@ def test_invalid_settings_file_is_preserved(config_path):
         config_path.read_text(encoding="utf-8")
         == invalid_content
     )
+
+
+def test_merge_partial_settings():
+    custom = {
+        "timing": {
+            "copy_timeout": 3.0
+        }
+    }
+
+    result = settings.merge_settings(
+        settings.DEFAULT_SETTINGS,
+        custom
+    )
+
+    assert result["timing"]["copy_timeout"] == 3.0
+    assert result["timing"]["paste_delay"] == 0.5
+
+    assert result["hotkeys"] == (
+        settings.DEFAULT_SETTINGS["hotkeys"]
+    )
+
+
+def test_load_legacy_settings(config_path):
+    legacy_settings = deepcopy(
+        settings.DEFAULT_SETTINGS
+    )
+
+    del legacy_settings["logging"]
+
+    legacy_settings["timing"]["copy_timeout"] = 3.0
+
+    config_path.write_text(
+        json.dumps(legacy_settings),
+        encoding="utf-8"
+    )
+
+    result = settings.load_settings()
+
+    assert result["timing"]["copy_timeout"] == 3.0
+
+    assert result["logging"] == (
+        settings.DEFAULT_SETTINGS["logging"]
+    )
+
+
+def test_merge_does_not_modify_defaults():
+    result = settings.merge_settings(
+        settings.DEFAULT_SETTINGS,
+        {
+            "timing": {
+                "copy_timeout": 8.0
+            }
+        }
+    )
+
+    result["timing"]["paste_delay"] = 10.0
+
+    assert settings.DEFAULT_SETTINGS["timing"]["copy_timeout"] == 2.0
+    assert settings.DEFAULT_SETTINGS["timing"]["paste_delay"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "level",
+    ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+)
+def test_valid_log_level(level):
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+
+    config["logging"]["level"] = level
+
+    settings.validate_settings(config)
+
+
+def test_invalid_log_level():
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+
+    config["logging"]["level"] = "UNKNOWN"
+
+    with pytest.raises(ValueError, match="Invalid logging level"):
+        settings.validate_settings(config)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["true", 1, None]
+)
+def test_invalid_file_logging_setting(value):
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+
+    config["logging"]["file_enabled"] = value
+
+    with pytest.raises(ValueError, match="Invalid file logging"):
+        settings.validate_settings(config)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [-1, 0, True, 1.5]
+)
+def test_invalid_log_file_size(value):
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+
+    config["logging"]["max_bytes"] = value
+
+    with pytest.raises(ValueError, match="Invalid maximum log"):
+        settings.validate_settings(config)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [-1, 0, True, 1.5]
+)
+def test_invalid_log_backup_count(value):
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+
+    config["logging"]["backup_count"] = value
+
+    with pytest.raises(ValueError, match="Invalid log backup"):
+        settings.validate_settings(config)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [[], "invalid", 123, None]
+)
+def test_invalid_root_object(config_path, value):
+    config_path.write_text(
+        json.dumps(value),
+        encoding="utf-8"
+    )
+
+    assert settings.load_settings() == (
+        settings.DEFAULT_SETTINGS
+    )
