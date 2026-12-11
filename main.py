@@ -1,4 +1,6 @@
 # Application entry point and Windows hotkey message loop.
+import win32gui
+
 from config.settings import load_settings
 
 from services.conversion import (
@@ -35,6 +37,7 @@ CONVERSION_DIRECTIONS = {
 
 INFORMATIONAL_STATUSES = {
     ConversionStatus.SUCCESS,
+    ConversionStatus.INPUT_SUBMITTED,
     ConversionStatus.UNCHANGED_TEXT,
     ConversionStatus.NO_TEXT,
     ConversionStatus.COPY_TIMEOUT,
@@ -43,6 +46,7 @@ INFORMATIONAL_STATUSES = {
 
 ERROR_STATUSES = {
     ConversionStatus.RESTORE_FAILED,
+    ConversionStatus.INPUT_FAILED,
     ConversionStatus.SYSTEM_ERROR,
     ConversionStatus.INVALID_DIRECTION,
 }
@@ -128,6 +132,10 @@ def main():
             if not hotkey["enabled"]:
                 continue
 
+            target_window = win32gui.GetForegroundWindow()
+            if not target_window:
+                continue
+
             keys = [parse_key(hotkey["key"])]
 
             for modifier_keys in MODIFIER_KEYS.values():
@@ -148,7 +156,8 @@ def main():
                 source,
                 target,
                 copy_timeout=timing["copy_timeout"],
-                paste_delay=timing["paste_delay"]
+                paste_delay=timing["paste_delay"],
+                expected_window=target_window
             )
 
             if result.status in INFORMATIONAL_STATUSES:

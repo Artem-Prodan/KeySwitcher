@@ -61,7 +61,7 @@ def mocked_system():
 
 
 def test_successful_conversion(mocked_system):
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.success
     assert result.status == ConversionStatus.SUCCESS
@@ -86,7 +86,7 @@ def test_successful_conversion(mocked_system):
 def test_copy_timeout(mocked_system):
     mocked_system["wait"].return_value = False
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.COPY_TIMEOUT
 
@@ -98,7 +98,7 @@ def test_copy_timeout(mocked_system):
 def test_empty_selection(mocked_system):
     mocked_system["read"].return_value = (None, 11)
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.NO_TEXT
 
@@ -113,7 +113,7 @@ def test_empty_selection(mocked_system):
 def test_unchanged_text(mocked_system):
     mocked_system["read"].return_value = ("123", 11)
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.UNCHANGED_TEXT
 
@@ -129,7 +129,7 @@ def test_unsupported_clipboard_format(mocked_system):
         )
     )
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.UNSUPPORTED_FORMAT
 
@@ -146,7 +146,7 @@ def test_active_window_changed(mocked_system):
         200,
     ]
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.WINDOW_CHANGED
 
@@ -158,7 +158,7 @@ def test_active_window_changed(mocked_system):
 def test_no_active_window(mocked_system):
     mocked_system["window"].return_value = 0
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.NO_ACTIVE_WINDOW
 
@@ -167,7 +167,7 @@ def test_no_active_window(mocked_system):
 
 
 def test_invalid_conversion_direction(mocked_system):
-    result = convert_selection("en", "unknown")
+    result = convert_selection("en", "unknown", direct_enabled=False)
 
     assert result.status == ConversionStatus.INVALID_DIRECTION
 
@@ -181,7 +181,7 @@ def test_clipboard_unavailable(mocked_system):
         )
     )
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.CLIPBOARD_UNAVAILABLE
 
@@ -192,7 +192,7 @@ def test_clipboard_changed_before_copy(mocked_system):
     mocked_system["sequence"].side_effect = None
     mocked_system["sequence"].return_value = 99
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
 
@@ -208,7 +208,7 @@ def test_clipboard_changed_while_reading(mocked_system):
 
     mocked_system["restore"].return_value = False
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
 
@@ -230,7 +230,7 @@ def test_clipboard_changed_before_writing(mocked_system):
 
     mocked_system["restore"].return_value = False
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
 
@@ -246,7 +246,7 @@ def test_clipboard_changed_before_pasting(mocked_system):
 
     mocked_system["restore"].return_value = False
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
 
@@ -256,7 +256,7 @@ def test_clipboard_changed_before_pasting(mocked_system):
 def test_clipboard_restoration_conflict(mocked_system):
     mocked_system["restore"].return_value = False
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.CLIPBOARD_CONFLICT
 
@@ -270,7 +270,7 @@ def test_clipboard_restoration_failure(mocked_system):
         )
     )
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.RESTORE_FAILED
 
@@ -280,7 +280,7 @@ def test_clipboard_restored_after_paste_error(mocked_system):
         "Paste failed"
     )
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.SYSTEM_ERROR
 
@@ -295,7 +295,7 @@ def test_clipboard_write_failure(mocked_system):
         "Clipboard write failed"
     )
 
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
 
     assert result.status == ConversionStatus.RESTORE_FAILED
 
@@ -309,7 +309,7 @@ def test_busy_conversion(mocked_system):
 
         lock.acquire.return_value = False
 
-        result = convert_selection("en", "ru")
+        result = convert_selection("en", "ru", direct_enabled=False)
 
         assert result.status == ConversionStatus.BUSY
 
@@ -329,7 +329,7 @@ def test_lock_released_after_error(mocked_system):
 
         lock.acquire.return_value = True
 
-        result = convert_selection("en", "ru")
+        result = convert_selection("en", "ru", direct_enabled=False)
 
         assert result.status == ConversionStatus.SYSTEM_ERROR
 
@@ -341,7 +341,7 @@ def test_lock_released_after_error(mocked_system):
 ])
 def test_in_session_recovery_does_not_restore_again(mocked_system, error, status):
     mocked_system["write"].side_effect = error
-    result = convert_selection("en", "ru")
+    result = convert_selection("en", "ru", direct_enabled=False)
     assert result.status == status
     mocked_system["paste"].assert_not_called()
     mocked_system["restore"].assert_not_called()

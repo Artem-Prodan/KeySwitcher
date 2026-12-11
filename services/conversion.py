@@ -6,6 +6,10 @@ from threading import Lock
 
 import win32gui
 
+from services.direct_conversion import try_direct_conversion
+from system.ui_automation import UnsafeSelection
+from system.unicode_input import UnicodeInputError
+
 from core.converter import convert_text
 
 from system.clipboard import (
@@ -47,6 +51,9 @@ class ConversionStatus(Enum):
     RESTORE_FAILED = "restore_failed"
     SYSTEM_ERROR = "system_error"
     WRITE_FAILED = "write_failed"
+    INPUT_SUBMITTED = "input_submitted"
+    INPUT_FAILED = "input_failed"
+    UNSAFE_SELECTION = "unsafe_selection"
 
 
 @dataclass(frozen=True)
@@ -56,14 +63,16 @@ class ConversionResult:
 
     @property
     def success(self) -> bool:
-        return self.status == ConversionStatus.SUCCESS
+        return self.status in (ConversionStatus.SUCCESS, ConversionStatus.INPUT_SUBMITTED)
 
 
 def perform_conversion(
     source_layout: str,
     target_layout: str,
     copy_timeout: float,
-    paste_delay: float
+    paste_delay: float,
+    expected_window: int | None = None,
+    fallback_guard=None,
 ) -> ConversionResult:
 
     try:
@@ -83,6 +92,12 @@ def perform_conversion(
             "No active window."
         )
 
+    if expected_window is not None and target_window != expected_window:
+        return ConversionResult(ConversionStatus.WINDOW_CHANGED, "Active window changed.")
+
+    if fallback_guard is not None:
+        fallback_guard()
+
     backup, previous_sequence = save_clipboard_snapshot()
 
     restore_sequence = None
@@ -99,6 +114,9 @@ def perform_conversion(
                 ConversionStatus.CLIPBOARD_CONFLICT,
                 "Clipboard changed before copying."
             )
+
+        if fallback_guard is not None:
+            fallback_guard()
 
         copy_selection()
 
@@ -185,6 +203,9 @@ def perform_conversion(
                 "Clipboard changed before pasting."
             )
 
+        if fallback_guard is not None:
+            fallback_guard()
+
         paste_selection()
 
         time.sleep(paste_delay)
@@ -219,7 +240,10 @@ def convert_selection(
     source_layout: str,
     target_layout: str,
     copy_timeout: float = 2.0,
-    paste_delay: float = 0.5
+    paste_delay: float = 0.5,
+    *,
+    expected_window: int | None = None,
+    direct_enabled: bool = True,
 ) -> ConversionResult:
 
     if not _operation_lock.acquire(blocking=False):
@@ -229,12 +253,34 @@ def convert_selection(
         )
 
     try:
+        guard = None
+        if direct_enabled:
+            try:
+                convert_text("", source_layout, target_layout)
+            except ValueError:
+                return ConversionResult(ConversionStatus.INVALID_DIRECTION, "Unsupported conversion direction.")
+            window = win32gui.GetForegroundWindow()
+            if not window:
+                return ConversionResult(ConversionStatus.NO_ACTIVE_WINDOW, "No active window.")
+            if expected_window is not None and window != expected_window:
+                return ConversionResult(ConversionStatus.WINDOW_CHANGED, "Active window changed.")
+            expected_window = window
+            outcome = try_direct_conversion(source_layout, target_layout, window)
+            if outcome.status != "fallback":
+                return ConversionResult(ConversionStatus(outcome.status), outcome.message)
+            guard = outcome.fallback_guard
+            if guard is None:
+                raise UnsafeSelection("Fallback lacks focus verification.")
         return perform_conversion(
-            source_layout,
-            target_layout,
-            copy_timeout,
-            paste_delay
+            source_layout, target_layout, copy_timeout, paste_delay,
+            expected_window=expected_window, fallback_guard=guard,
         )
+
+    except UnsafeSelection:
+        return ConversionResult(ConversionStatus.UNSAFE_SELECTION, "Unsafe or changed selection.")
+
+    except UnicodeInputError:
+        return ConversionResult(ConversionStatus.INPUT_FAILED, "Unicode input failed or was incomplete. Do not retry automatically.")
 
     except ClipboardUnavailableError:
         return ConversionResult(
