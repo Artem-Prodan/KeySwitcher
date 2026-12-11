@@ -56,8 +56,12 @@ def main():
     try:
         settings = load_settings()
 
+        logging_settings = settings["logging"]
         logger = setup_logging(
-            **settings["logging"]
+            level=logging_settings["level"],
+            file_enabled=logging_settings["file_enabled"],
+            max_bytes=logging_settings["max_bytes"],
+            backup_count=logging_settings["backup_count"],
         )
 
         hotkeys = settings["hotkeys"]

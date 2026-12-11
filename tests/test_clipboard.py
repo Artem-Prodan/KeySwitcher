@@ -13,7 +13,7 @@ from system.clipboard import (
     open_clipboard,
     get_clipboard_formats,
     is_supported_format,
-    save_clipboard,
+    save_native_snapshot,
     save_clipboard_snapshot,
     read_clipboard_text_snapshot,
     set_clipboard_text,
@@ -91,7 +91,7 @@ def test_clipboard_closed_after_error(mocked_clipboard):
     )
 
     with pytest.raises(RuntimeError):
-        save_clipboard()
+        save_native_snapshot()
 
     mocked_clipboard["close"].assert_called_once()
 
@@ -164,10 +164,10 @@ def test_unsupported_registered_format(name):
         assert not is_supported_format(0xC001)
 
 
-def test_save_clipboard(mocked_clipboard):
-    assert save_clipboard() == {
+def test_save_native_snapshot(mocked_clipboard):
+    assert save_native_snapshot() == ({
         13: "Original clipboard"
-    }
+    }, 10)
 
     mocked_clipboard["close"].assert_called_once()
 
@@ -205,7 +205,7 @@ def test_unsupported_format_preserves_clipboard(
         return_value="DataObject"
     ):
         with pytest.raises(UnsupportedClipboardFormatError):
-            save_clipboard()
+            save_native_snapshot()
 
     mocked_clipboard["empty"].assert_not_called()
     mocked_clipboard["close"].assert_called_once()
@@ -354,3 +354,29 @@ def test_write_sequence_is_read_after_closing(
         "close",
         "sequence",
     ]
+
+def test_failed_write_recovers_before_close(mocked_clipboard):
+    from system.clipboard import ClipboardWriteRecoveredError
+
+    events = []
+    mocked_clipboard["write_text"].side_effect = RuntimeError("Write failed")
+    mocked_clipboard["write"].side_effect = lambda *args: events.append("restore")
+    mocked_clipboard["close"].side_effect = lambda: events.append("close")
+
+    with pytest.raises(ClipboardWriteRecoveredError):
+        set_clipboard_text("Temporary", expected_sequence=10,
+                           recovery_data={13: "Original"})
+
+    assert events == ["restore", "close"]
+    mocked_clipboard["write"].assert_called_once_with(13, "Original")
+
+
+def test_failed_write_and_failed_recovery(mocked_clipboard):
+    from system.clipboard import ClipboardWriteRecoveryError
+
+    mocked_clipboard["write_text"].side_effect = RuntimeError("Write failed")
+    mocked_clipboard["write"].side_effect = RuntimeError("Recovery failed")
+    with pytest.raises(ClipboardWriteRecoveryError):
+        set_clipboard_text("Temporary", expected_sequence=10,
+                           recovery_data={13: "Original"})
+    mocked_clipboard["close"].assert_called_once()

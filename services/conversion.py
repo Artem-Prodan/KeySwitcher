@@ -13,6 +13,8 @@ from system.clipboard import (
     UnsupportedClipboardFormatError,
     ClipboardConflictError,
     ClipboardRestoreError,
+    ClipboardWriteRecoveredError,
+    ClipboardWriteRecoveryError,
     save_clipboard_snapshot,
     read_clipboard_text_snapshot,
     set_clipboard_text,
@@ -44,6 +46,7 @@ class ConversionStatus(Enum):
     CLIPBOARD_CONFLICT = "clipboard_conflict"
     RESTORE_FAILED = "restore_failed"
     SYSTEM_ERROR = "system_error"
+    WRITE_FAILED = "write_failed"
 
 
 @dataclass(frozen=True)
@@ -145,8 +148,21 @@ def perform_conversion(
         try:
             restore_sequence = set_clipboard_text(
                 converted_text,
-                expected_sequence=copied_sequence
+                expected_sequence=copied_sequence,
+                recovery_data=backup
             )
+
+        except ClipboardWriteRecoveredError as error:
+            restore_sequence = None
+            return ConversionResult(
+                ConversionStatus.WRITE_FAILED,
+                str(error)
+            )
+
+        except ClipboardWriteRecoveryError:
+            # Never retry with a stale sequence after partial recovery.
+            restore_sequence = None
+            raise
 
         except ClipboardConflictError:
             raise

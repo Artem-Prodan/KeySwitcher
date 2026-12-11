@@ -30,10 +30,10 @@ def test_english_to_russian_mapping():
     assert EN_LAYOUT.translate(EN_TO_RU) == RU_LAYOUT
 
 
-def test_unambiguous_round_trip():
-    for en_char, ru_char in zip(EN_LAYOUT, RU_LAYOUT):
-        if RU_LAYOUT.count(ru_char) == 1:
-            converted = en_char.translate(EN_TO_RU)
-            restored = converted.translate(RU_TO_EN)
+def test_russian_layout_unique_characters():
+    assert len(RU_LAYOUT) == len(set(RU_LAYOUT))
 
-            assert restored == en_char
+
+def test_round_trip():
+    assert EN_LAYOUT.translate(EN_TO_RU).translate(RU_TO_EN) == EN_LAYOUT
+    assert RU_LAYOUT.translate(RU_TO_EN).translate(EN_TO_RU) == RU_LAYOUT

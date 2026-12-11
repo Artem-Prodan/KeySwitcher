@@ -12,6 +12,8 @@ from system.clipboard import (
     UnsupportedClipboardFormatError,
     ClipboardConflictError,
     ClipboardRestoreError,
+    ClipboardWriteRecoveredError,
+    ClipboardWriteRecoveryError,
 )
 
 
@@ -69,7 +71,8 @@ def test_successful_conversion(mocked_system):
 
     mocked_system["write"].assert_called_once_with(
         "привет",
-        expected_sequence=11
+        expected_sequence=11,
+        recovery_data={13: "Original clipboard"}
     )
 
     mocked_system["paste"].assert_called_once()
@@ -331,3 +334,14 @@ def test_lock_released_after_error(mocked_system):
         assert result.status == ConversionStatus.SYSTEM_ERROR
 
         lock.release.assert_called_once()
+
+@pytest.mark.parametrize("error,status", [
+    (ClipboardWriteRecoveredError("Recovered"), ConversionStatus.WRITE_FAILED),
+    (ClipboardWriteRecoveryError("Recovery failed"), ConversionStatus.RESTORE_FAILED),
+])
+def test_in_session_recovery_does_not_restore_again(mocked_system, error, status):
+    mocked_system["write"].side_effect = error
+    result = convert_selection("en", "ru")
+    assert result.status == status
+    mocked_system["paste"].assert_not_called()
+    mocked_system["restore"].assert_not_called()

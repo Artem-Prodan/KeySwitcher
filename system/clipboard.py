@@ -81,6 +81,14 @@ class ClipboardRestoreError(ClipboardError):
     """Raised when clipboard restoration fails."""
 
 
+class ClipboardWriteRecoveredError(ClipboardError):
+    """Temporary write failed, but the original clipboard was restored."""
+
+
+class ClipboardWriteRecoveryError(ClipboardRestoreError):
+    """Temporary write and its in-session recovery failed."""
+
+
 def open_clipboard(
     hwnd: int | None = None,
     timeout: float = CLIPBOARD_OPEN_TIMEOUT,
@@ -133,21 +141,10 @@ def clipboard_session(write: bool = False):
         win32clipboard.CloseClipboard()
 
 
-def get_clipboard_text() -> str | None:
-    with clipboard_session():
-        if not win32clipboard.IsClipboardFormatAvailable(
-            win32clipboard.CF_UNICODETEXT
-        ):
-            return None
-
-        return win32clipboard.GetClipboardData(
-            win32clipboard.CF_UNICODETEXT
-        )
-
-
 def set_clipboard_text(
     text: str,
-    expected_sequence: int | None = None
+    expected_sequence: int | None = None,
+    recovery_data: dict[int, str | bytes] | None = None
 ) -> int:
 
     with clipboard_session(write=True):
@@ -157,12 +154,31 @@ def set_clipboard_text(
                     "Clipboard changed before writing."
                 )
 
+        if recovery_data is not None:
+            validate_restore_data(recovery_data)
+
         win32clipboard.EmptyClipboard()
 
-        win32clipboard.SetClipboardText(
-            text,
-            win32clipboard.CF_UNICODETEXT
-        )
+        try:
+            win32clipboard.SetClipboardText(
+                text,
+                win32clipboard.CF_UNICODETEXT
+            )
+        except Exception as error:
+            if recovery_data is None:
+                raise
+
+            # Recover before releasing exclusive clipboard access.
+            try:
+                write_restore_data(recovery_data)
+            except Exception as recovery_error:
+                raise ClipboardWriteRecoveryError(
+                    "Temporary write and clipboard recovery failed."
+                ) from recovery_error
+
+            raise ClipboardWriteRecoveredError(
+                "Temporary write failed; original clipboard restored."
+            ) from error
 
     # Read the sequence after closing the clipboard.
     return get_clipboard_sequence()
@@ -288,11 +304,6 @@ def read_clipboard_formats() -> dict[int, str | bytes]:
         clipboard_data[format_id] = data
 
     return clipboard_data
-
-
-def save_clipboard() -> dict[int, str | bytes]:
-    with clipboard_session():
-        return read_clipboard_formats()
 
 
 def save_native_snapshot() -> tuple[
@@ -438,6 +449,45 @@ def read_clipboard_text_snapshot() -> tuple[str | None, int]:
         return text, get_clipboard_sequence()
 
 
+# Must be called while the clipboard is open.
+def validate_restore_data(clipboard_data: dict[int, str | bytes]) -> None:
+    # Validate all formats before clearing the clipboard.
+    for format_id, data in clipboard_data.items():
+        if not is_restorable_format(format_id):
+            raise UnsupportedClipboardFormatError(
+                f"Cannot restore format: {format_id}"
+            )
+
+        if not validate_backup_data(format_id, data):
+            raise ClipboardRestoreError(
+                f"Invalid backup data type: {format_id}"
+            )
+
+
+
+# Must be called while the clipboard is open.
+def write_restore_data(clipboard_data: dict[int, str | bytes]) -> None:
+    win32clipboard.EmptyClipboard()
+
+    failed_formats = []
+
+    for format_id, data in clipboard_data.items():
+        try:
+            win32clipboard.SetClipboardData(
+                format_id,
+                data
+            )
+
+        except (pywintypes.error, ValueError, TypeError):
+            failed_formats.append(format_id)
+
+    if failed_formats:
+        raise ClipboardRestoreError(
+            "Clipboard restoration was incomplete. "
+            f"Failed formats: {failed_formats}"
+        )
+
+
 def restore_clipboard(
     clipboard_data: dict[int, str | bytes],
     expected_sequence: int | None = None
@@ -448,37 +498,8 @@ def restore_clipboard(
             if get_clipboard_sequence() != expected_sequence:
                 return False
 
-        # Validate all formats before clearing the clipboard.
-        for format_id, data in clipboard_data.items():
-            if not is_restorable_format(format_id):
-                raise UnsupportedClipboardFormatError(
-                    f"Cannot restore format: {format_id}"
-                )
-
-            if not validate_backup_data(format_id, data):
-                raise ClipboardRestoreError(
-                    f"Invalid backup data type: {format_id}"
-                )
-
-        win32clipboard.EmptyClipboard()
-
-        failed_formats = []
-
-        for format_id, data in clipboard_data.items():
-            try:
-                win32clipboard.SetClipboardData(
-                    format_id,
-                    data
-                )
-
-            except (pywintypes.error, ValueError, TypeError):
-                failed_formats.append(format_id)
-
-        if failed_formats:
-            raise ClipboardRestoreError(
-                "Clipboard restoration was incomplete. "
-                f"Failed formats: {failed_formats}"
-            )
+        validate_restore_data(clipboard_data)
+        write_restore_data(clipboard_data)
 
     return True
 
