@@ -1,4 +1,7 @@
 # Application entry point and Windows hotkey message loop.
+import sys
+from threading import Event, Thread
+
 import win32gui
 
 from config.settings import load_settings
@@ -15,6 +18,7 @@ from system.hotkey import (
     register_hotkey,
     unregister_hotkey,
     wait_for_hotkey,
+    poll_hotkey,
     parse_modifiers,
     parse_key,
 )
@@ -52,7 +56,7 @@ ERROR_STATUSES = {
 }
 
 
-def main():
+def main(stop_event=None):
     registered_hotkeys = []
 
     logger = setup_logging(file_enabled=False)
@@ -104,13 +108,22 @@ def main():
             )
 
         logger.info("KeySwitcher is running.")
+        if stop_event is not None:
+            print("KEYSWITCHER_READY", flush=True)
 
         # Windows message loop.
         while True:
-            hotkey_id = wait_for_hotkey()
-
-            if hotkey_id is None:
-                break
+            if stop_event is None:
+                hotkey_id = wait_for_hotkey()
+                if hotkey_id is None:
+                    break
+            else:
+                if stop_event.is_set():
+                    break
+                hotkey_id = poll_hotkey()
+                if hotkey_id is None:
+                    stop_event.wait(0.03)
+                    continue
 
             logger.debug(
                 "Hotkey received: %s",
@@ -149,6 +162,9 @@ def main():
             if not released:
                 logger.warning("Hotkey release timeout.")
                 continue
+
+            if stop_event is not None and stop_event.is_set():
+                break
 
             source, target = CONVERSION_DIRECTIONS[action]
 
@@ -189,6 +205,7 @@ def main():
             "Application error: %s",
             type(error).__name__
         )
+        return 1
 
     finally:
         for hotkey_id in registered_hotkeys:
@@ -205,4 +222,15 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--managed" in sys.argv:
+        stop = Event()
+
+        def watch_parent():
+            try:
+                sys.stdin.read()
+            finally:
+                stop.set()
+
+        Thread(target=watch_parent, daemon=True).start()
+        sys.exit(main(stop))
+    sys.exit(main())

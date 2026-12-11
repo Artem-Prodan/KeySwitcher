@@ -2,17 +2,26 @@
     "hotkeys": {
         "en_to_ru": {
             "enabled": true,
-            "modifiers": ["ctrl", "shift"],
+            "modifiers": [
+                "ctrl",
+                "shift"
+            ],
             "key": "0xE2"
         },
         "ru_to_en": {
             "enabled": true,
-            "modifiers": ["ctrl", "alt"],
+            "modifiers": [
+                "ctrl",
+                "alt"
+            ],
             "key": "0xE2"
         },
         "exit": {
             "enabled": true,
-            "modifiers": ["ctrl", "shift"],
+            "modifiers": [
+                "ctrl",
+                "shift"
+            ],
             "key": "0x7A"
         }
     },

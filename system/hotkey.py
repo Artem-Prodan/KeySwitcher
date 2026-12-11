@@ -112,3 +112,18 @@ def parse_modifiers(modifiers: list[str]) -> int:
 
 def parse_key(key: str) -> int:
     return int(key, 0)
+
+# Nonblocking retrieval for a managed engine process.
+user32.PeekMessageW.argtypes = (
+    ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+    wintypes.UINT, wintypes.UINT, wintypes.UINT,
+)
+user32.PeekMessageW.restype = wintypes.BOOL
+
+
+def poll_hotkey():
+    message = wintypes.MSG()
+    if user32.PeekMessageW(ctypes.byref(message), None,
+                           win32con.WM_HOTKEY, win32con.WM_HOTKEY, 1):
+        return int(message.wParam)
+    return None
