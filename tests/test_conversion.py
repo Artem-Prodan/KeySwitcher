@@ -21,6 +21,7 @@ from system.clipboard import (
 def mocked_system():
     with (
         patch("services.conversion.save_clipboard_snapshot") as save,
+        patch("services.conversion.require_clipboard_writer") as preflight,
         patch("services.conversion.restore_clipboard") as restore,
         patch("services.conversion.read_clipboard_text_snapshot") as read,
         patch("services.conversion.set_clipboard_text") as write,
@@ -48,6 +49,7 @@ def mocked_system():
 
         yield {
             "save": save,
+            "preflight": preflight,
             "restore": restore,
             "read": read,
             "write": write,
@@ -345,3 +347,33 @@ def test_in_session_recovery_does_not_restore_again(mocked_system, error, status
     assert result.status == status
     mocked_system["paste"].assert_not_called()
     mocked_system["restore"].assert_not_called()
+
+
+def test_writer_preflight_failure_never_copies(mocked_system):
+    mocked_system["preflight"].side_effect = ClipboardUnavailableError("No owner")
+    result = convert_selection("en", "ru", direct_enabled=False)
+    assert result.status == ConversionStatus.CLIPBOARD_UNAVAILABLE
+    mocked_system["copy"].assert_not_called()
+    mocked_system["restore"].assert_not_called()
+
+
+def test_protected_copied_text_never_pastes(mocked_system):
+    mocked_system["read"].side_effect = UnsupportedClipboardFormatError("Protected clipboard format")
+    result = convert_selection("en", "ru", direct_enabled=False)
+    assert result.status == ConversionStatus.UNSUPPORTED_FORMAT
+    mocked_system["write"].assert_not_called()
+    mocked_system["paste"].assert_not_called()
+    mocked_system["restore"].assert_called_once_with({13: "Original clipboard"}, expected_sequence=11)
+
+
+
+def test_reverse_clipboard_conversion_restores_original(mocked_system):
+    mocked_system["read"].return_value = ("привет", 11)
+    result = convert_selection("ru", "en", direct_enabled=False)
+    assert result.status == ConversionStatus.SUCCESS
+    mocked_system["write"].assert_called_once_with(
+        "ghbdtn", expected_sequence=11, recovery_data={13: "Original clipboard"}
+    )
+    mocked_system["restore"].assert_called_once_with(
+        {13: "Original clipboard"}, expected_sequence=12
+    )

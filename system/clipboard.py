@@ -6,6 +6,8 @@ import pywintypes
 import win32clipboard
 import win32console
 import win32con
+import win32api
+import win32gui
 
 from system.ole_clipboard import (
     create_ole_snapshot,
@@ -120,12 +122,44 @@ def open_clipboard(
             )
 
 
+_owner_window = None
+
+
+@contextmanager
+def clipboard_owner_window():
+    """Keep a non-visible owner window alive for the engine's lifetime."""
+    global _owner_window
+    if _owner_window is not None:
+        raise RuntimeError("Clipboard owner is already initialized.")
+    try:
+        hwnd = win32gui.CreateWindowEx(
+            0, "Static", "KeySwitcher clipboard owner", win32con.WS_POPUP,
+            0, 0, 0, 0, 0, 0, win32api.GetModuleHandle(None), None,
+        )
+    except pywintypes.error as error:
+        raise ClipboardUnavailableError("Cannot create clipboard owner window.") from error
+    if not hwnd:
+        raise ClipboardUnavailableError("Cannot create clipboard owner window.")
+    _owner_window = hwnd
+    try:
+        yield hwnd
+    finally:
+        _owner_window = None
+        win32gui.DestroyWindow(hwnd)
+
+
+def require_clipboard_writer(clipboard_data):
+    """Check ownership, opening and snapshot validity before Ctrl+C."""
+    with clipboard_session(write=True):
+        validate_restore_data(clipboard_data)
+
+
 @contextmanager
 def clipboard_session(write: bool = False):
     hwnd = None
 
     if write:
-        hwnd = win32console.GetConsoleWindow()
+        hwnd = _owner_window or win32console.GetConsoleWindow()
 
         if not hwnd:
             raise ClipboardUnavailableError(
@@ -438,6 +472,11 @@ def save_clipboard_snapshot() -> tuple[
 def read_clipboard_text_snapshot() -> tuple[str | None, int]:
     with clipboard_session():
         text = None
+
+        for format_id in get_clipboard_formats():
+            name = get_format_name(format_id)
+            if name in PROTECTED_FORMATS:
+                raise UnsupportedClipboardFormatError(f"Protected clipboard format: {name}")
 
         if win32clipboard.IsClipboardFormatAvailable(
             win32clipboard.CF_UNICODETEXT

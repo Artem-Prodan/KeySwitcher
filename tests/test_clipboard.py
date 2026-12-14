@@ -380,3 +380,36 @@ def test_failed_write_and_failed_recovery(mocked_clipboard):
         set_clipboard_text("Temporary", expected_sequence=10,
                            recovery_data={13: "Original"})
     mocked_clipboard["close"].assert_called_once()
+
+
+def test_hidden_owner_used_without_console(mocked_clipboard):
+    from system.clipboard import clipboard_owner_window, require_clipboard_writer
+    mocked_clipboard["window"].return_value = 0
+    with (patch("system.clipboard.win32gui.CreateWindowEx", return_value=200),
+          patch("system.clipboard.win32gui.DestroyWindow") as destroy,
+          patch("system.clipboard.win32api.GetModuleHandle", return_value=1)):
+        with clipboard_owner_window():
+            require_clipboard_writer({13: "Original"})
+            set_clipboard_text("Temporary")
+            restore_clipboard({13: "Original"})
+            assert mocked_clipboard["open"].call_args_list == [call(200)] * 3
+            mocked_clipboard["window"].assert_not_called()
+            destroy.assert_not_called()
+        destroy.assert_called_once_with(200)
+
+
+def test_no_owner_preflight_does_not_clear(mocked_clipboard):
+    from system.clipboard import require_clipboard_writer
+    mocked_clipboard["window"].return_value = 0
+    with pytest.raises(ClipboardUnavailableError):
+        require_clipboard_writer({13: "Original"})
+    mocked_clipboard["empty"].assert_not_called()
+    mocked_clipboard["open"].assert_not_called()
+
+
+def test_protected_copied_format_not_read(mocked_clipboard):
+    mocked_clipboard["formats"].return_value = [13, 0xC001]
+    with patch("system.clipboard.get_format_name", side_effect=["Standard format 13", "EnterpriseDataProtectionId"]):
+        with pytest.raises(UnsupportedClipboardFormatError):
+            read_clipboard_text_snapshot()
+    mocked_clipboard["read"].assert_not_called()

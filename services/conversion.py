@@ -8,7 +8,7 @@ import win32gui
 
 from services.direct_conversion import try_direct_conversion
 from system.ui_automation import UnsafeSelection
-from system.unicode_input import UnicodeInputError
+from system.unicode_input import UnicodeInputError, InputVerificationError
 
 from core.converter import convert_text
 
@@ -25,6 +25,7 @@ from system.clipboard import (
     restore_clipboard,
     get_clipboard_sequence,
     wait_for_clipboard_change,
+    require_clipboard_writer,
 )
 
 from system.keyboard_control import (
@@ -52,6 +53,7 @@ class ConversionStatus(Enum):
     SYSTEM_ERROR = "system_error"
     WRITE_FAILED = "write_failed"
     INPUT_SUBMITTED = "input_submitted"
+    INPUT_VERIFIED = "input_verified"
     INPUT_FAILED = "input_failed"
     UNSAFE_SELECTION = "unsafe_selection"
 
@@ -63,7 +65,7 @@ class ConversionResult:
 
     @property
     def success(self) -> bool:
-        return self.status in (ConversionStatus.SUCCESS, ConversionStatus.INPUT_SUBMITTED)
+        return self.status in (ConversionStatus.SUCCESS, ConversionStatus.INPUT_SUBMITTED, ConversionStatus.INPUT_VERIFIED)
 
 
 def perform_conversion(
@@ -99,6 +101,8 @@ def perform_conversion(
         fallback_guard()
 
     backup, previous_sequence = save_clipboard_snapshot()
+    # Never copy user text until the original snapshot can be written back.
+    require_clipboard_writer(backup)
 
     restore_sequence = None
 
@@ -126,7 +130,7 @@ def perform_conversion(
         ):
             return ConversionResult(
                 ConversionStatus.COPY_TIMEOUT,
-                "Clipboard did not change after copying."
+                "Clipboard did not change after copying; no paste was submitted."
             )
 
         restore_sequence = get_clipboard_sequence()
@@ -212,7 +216,7 @@ def perform_conversion(
 
         return ConversionResult(
             ConversionStatus.SUCCESS,
-            "Conversion completed."
+            "Clipboard paste submitted; editor result not verified."
         )
 
     finally:
@@ -226,7 +230,8 @@ def perform_conversion(
 
             except Exception as error:
                 raise ClipboardRestoreError(
-                    "Failed to restore original clipboard."
+                    "Failed to restore original clipboard "
+                    f"({type(error).__name__})."
                 ) from error
 
             if not restored:
@@ -276,11 +281,14 @@ def convert_selection(
             expected_window=expected_window, fallback_guard=guard,
         )
 
-    except UnsafeSelection:
-        return ConversionResult(ConversionStatus.UNSAFE_SELECTION, "Unsafe or changed selection.")
+    except UnsafeSelection as error:
+        return ConversionResult(ConversionStatus.UNSAFE_SELECTION, str(error) or "Unsafe or changed selection.")
 
-    except UnicodeInputError:
-        return ConversionResult(ConversionStatus.INPUT_FAILED, "Unicode input failed or was incomplete. Do not retry automatically.")
+    except InputVerificationError as error:
+        return ConversionResult(ConversionStatus.INPUT_FAILED, str(error) or "Editor did not confirm the expected text. Check the document; no automatic retry.")
+
+    except UnicodeInputError as error:
+        return ConversionResult(ConversionStatus.INPUT_FAILED, str(error) or "Input failed or was incomplete. Do not retry automatically.")
 
     except ClipboardUnavailableError:
         return ConversionResult(

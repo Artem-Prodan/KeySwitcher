@@ -24,6 +24,7 @@ from system.hotkey import (
 )
 
 from system.keyboard_control import wait_for_keys_release
+from system.clipboard import clipboard_owner_window
 
 
 HOTKEY_ACTIONS = {
@@ -42,6 +43,7 @@ CONVERSION_DIRECTIONS = {
 INFORMATIONAL_STATUSES = {
     ConversionStatus.SUCCESS,
     ConversionStatus.INPUT_SUBMITTED,
+    ConversionStatus.INPUT_VERIFIED,
     ConversionStatus.UNCHANGED_TEXT,
     ConversionStatus.NO_TEXT,
     ConversionStatus.COPY_TIMEOUT,
@@ -57,6 +59,16 @@ ERROR_STATUSES = {
 
 
 def main(stop_event=None):
+    try:
+        with clipboard_owner_window():
+            return run_engine(stop_event)
+    except Exception as error:
+        logger = setup_logging(file_enabled=False)
+        logger.error("Engine initialization or cleanup failed: %s", type(error).__name__)
+        return 1
+
+
+def run_engine(stop_event=None):
     registered_hotkeys = []
 
     logger = setup_logging(file_enabled=False)
@@ -168,6 +180,7 @@ def main(stop_event=None):
 
             source, target = CONVERSION_DIRECTIONS[action]
 
+            logger.debug("Conversion direction: %s", action)
             result = convert_selection(
                 source,
                 target,
@@ -177,25 +190,12 @@ def main(stop_event=None):
             )
 
             if result.status in INFORMATIONAL_STATUSES:
-                logger.info(
-                    "%s: %s",
-                    result.status.value,
-                    result.message
-                )
-
+                log = logger.info
             elif result.status in ERROR_STATUSES:
-                logger.error(
-                    "%s: %s",
-                    result.status.value,
-                    result.message
-                )
-
+                log = logger.error
             else:
-                logger.warning(
-                    "%s: %s",
-                    result.status.value,
-                    result.message
-                )
+                log = logger.warning
+            log("%s: %s (direction: %s)", result.status.value, result.message, action)
 
     except KeyboardInterrupt:
         logger.info("Application interrupted.")

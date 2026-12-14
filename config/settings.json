@@ -27,7 +27,7 @@
     },
     "timing": {
         "copy_timeout": 2.0,
-        "paste_delay": 0.5,
+        "paste_delay": 1.5,
         "key_release_timeout": 2.0
     },
     "logging": {

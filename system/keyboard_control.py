@@ -2,23 +2,11 @@ import win32api
 import win32con
 import time
 
+from system.unicode_input import send_key_chord
+
 
 def press_hotkey(*keys: int) -> None:
-    pressed_keys = []
-
-    try:
-        for key in keys:
-            win32api.keybd_event(key, 0, 0, 0)
-            pressed_keys.append(key)
-
-    finally:
-        for key in reversed(pressed_keys):
-            win32api.keybd_event(
-                key,
-                0,
-                win32con.KEYEVENTF_KEYUP,
-                0
-            )
+    send_key_chord(*keys)
 
 
 def copy_selection() -> None:
