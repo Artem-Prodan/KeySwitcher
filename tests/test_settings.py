@@ -298,3 +298,18 @@ def test_invalid_root_object(config_path, value):
     assert settings.load_settings() == (
         settings.DEFAULT_SETTINGS
     )
+
+
+def test_legacy_config_defaults_to_clipboard_free(config_path):
+    legacy = deepcopy(settings.DEFAULT_SETTINGS)
+    del legacy['conversion']
+    config_path.write_text(json.dumps(legacy), encoding='utf-8')
+    assert settings.load_settings()['conversion']['allow_clipboard_fallback'] is False
+
+
+@pytest.mark.parametrize('value', ['true', 1, None])
+def test_invalid_clipboard_fallback_setting(value):
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+    config['conversion']['allow_clipboard_fallback'] = value
+    with pytest.raises(ValueError, match='Invalid clipboard fallback'):
+        settings.validate_settings(config)

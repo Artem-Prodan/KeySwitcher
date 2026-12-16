@@ -1,0 +1,32 @@
+{
+  "name": "keyswitcher-editor",
+  "displayName": "KeySwitcher Editor Adapter",
+  "description": "Convert a single selected text range without using the clipboard.",
+  "version": "0.0.1",
+  "publisher": "keyswitcher-local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:keyswitcher.enToRu",
+    "onCommand:keyswitcher.ruToEn"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "keyswitcher.enToRu",
+        "title": "KeySwitcher: English to Russian",
+        "enablement": "editorHasSelection && !editorReadonly"
+      },
+      {
+        "command": "keyswitcher.ruToEn",
+        "title": "KeySwitcher: Russian to English",
+        "enablement": "editorHasSelection && !editorReadonly"
+      }
+    ]
+  }
+}

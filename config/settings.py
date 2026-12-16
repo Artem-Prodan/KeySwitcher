@@ -26,6 +26,9 @@ DEFAULT_SETTINGS = {
             "key": "0x7A",
         },
     },
+    "conversion": {
+        "allow_clipboard_fallback": False,
+    },
     "timing": {
         "copy_timeout": 2.0,
         "paste_delay": 0.5,
@@ -101,6 +104,9 @@ def validate_settings(settings: dict) -> None:
             or value <= 0
         ):
             raise ValueError(f"Invalid timing value: {name}")
+
+    if type(settings["conversion"]["allow_clipboard_fallback"]) is not bool:
+        raise ValueError("Invalid clipboard fallback setting.")
 
     logging_settings = settings["logging"]
 

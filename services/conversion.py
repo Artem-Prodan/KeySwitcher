@@ -56,6 +56,7 @@ class ConversionStatus(Enum):
     INPUT_VERIFIED = "input_verified"
     INPUT_FAILED = "input_failed"
     UNSAFE_SELECTION = "unsafe_selection"
+    DIRECT_UNAVAILABLE = "direct_unavailable"
 
 
 @dataclass(frozen=True)
@@ -249,6 +250,7 @@ def convert_selection(
     *,
     expected_window: int | None = None,
     direct_enabled: bool = True,
+    allow_clipboard_fallback: bool = False,
 ) -> ConversionResult:
 
     if not _operation_lock.acquire(blocking=False):
@@ -273,6 +275,9 @@ def convert_selection(
             outcome = try_direct_conversion(source_layout, target_layout, window)
             if outcome.status != "fallback":
                 return ConversionResult(ConversionStatus(outcome.status), outcome.message)
+            if not allow_clipboard_fallback:
+                return ConversionResult(ConversionStatus.DIRECT_UNAVAILABLE,
+                    "Editor does not expose a verified selection; clipboard was not accessed.")
             guard = outcome.fallback_guard
             if guard is None:
                 raise UnsafeSelection("Fallback lacks focus verification.")

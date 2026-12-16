@@ -1,86 +1,55 @@
-# Inspects selected text through Windows UI Automation.
+"""Read-only probe using the production UIA selection and range checks."""
 import time
 
-from comtypes.client import (
-    CreateObject,
-    GetModule,
-)
+import win32gui
+
+from core.converter import convert_text
+from system.ui_automation import SelectionReader, SelectionUnavailable, UnsafeSelection
+
+
+FIXTURE = 'ghbdtn'
 
 
 def main():
-    GetModule("UIAutomationCore.dll")
-
-    from comtypes.gen import UIAutomationClient as UIA
-
-    automation = CreateObject(
-        UIA.CUIAutomation,
-        interface=UIA.IUIAutomation
-    )
-
-    print("Select disposable text in an editor.")
-    print("Inspection will start in 5 seconds.")
-
+    print('Select exactly ghbdtn in a disposable editable field.')
+    print('Inspection starts in 5 seconds. No input or clipboard operations.')
     time.sleep(5)
-
     try:
-        element = automation.GetFocusedElement()
-
-        if not element:
-            print("No focused element.")
-            return
-
-        print("\nFocused element information:")
-        print(f"Class: {element.CurrentClassName}")
-        print(f"Control type: {element.CurrentControlType}")
-        print(f"Process ID: {element.CurrentProcessId}")
-        print(f"Is enabled: {element.CurrentIsEnabled}")
-        print(f"Is password: {element.CurrentIsPassword}")
-
-        if element.CurrentIsPassword:
-            print("Password control. Inspection cancelled.")
-            return
-
-        pattern = element.GetCurrentPattern(
-            UIA.UIA_TextPatternId
-        )
-
-        if not pattern:
-            print("TextPattern is unavailable.")
-            return
-
-        text_pattern = pattern.QueryInterface(
-            UIA.IUIAutomationTextPattern
-        )
-
-        selection = text_pattern.GetSelection()
-
-        print(f"\nSelection count: {selection.Length}")
-
-        if selection.Length == 0:
-            print("No text selection.")
-            return
-
-        for index in range(selection.Length):
-            text_range = selection.GetElement(index)
-
-            text = text_range.GetText(-1)
-
-            print(f"\nSelection {index + 1}:")
-            print(f"Text length: {len(text)}")
-            print(
-                "Matches expected test text:",
-                text == "ghbdtn"
-            )
-
-        print("\nInspection completed.")
-        print("Clipboard was not accessed.")
-
+        reader = SelectionReader.create()
+        window = win32gui.GetForegroundWindow()
+        focus = reader.automation.GetFocusedElement()
+        if not window or not focus:
+            raise UnsafeSelection('No focused editor.')
+        if focus.CurrentIsPassword or not focus.CurrentIsEnabled or not focus.CurrentHasKeyboardFocus:
+            raise UnsafeSelection('Focused element is not eligible.')
+        print(f'Focused class: {focus.CurrentClassName}')
+        print(f'Focused control type: {focus.CurrentControlType}')
+        selection = reader.read(focus)
+        print(f'Provider class: {selection.element.CurrentClassName}')
+        print('Provider is focus:', bool(reader.automation.CompareElements(focus, selection.element)))
+        print('Matches expected test text:', selection.text == FIXTURE)
+        if selection.text != FIXTURE:
+            raise UnsafeSelection('Selection does not match the test fixture.')
+        before, after = reader.document_context(selection)
+        converted = convert_text(FIXTURE, 'en', 'ru')
+        for index, (old, new) in enumerate(zip(FIXTURE, converted)):
+            if old != new:
+                reader.character_range(selection.element, before + FIXTURE[:index], old,
+                                       FIXTURE[index + 1:] + after)
+        current = reader.automation.GetFocusedElement()
+        if (win32gui.GetForegroundWindow() != window or not current
+                or not reader.automation.CompareElements(focus, current)):
+            raise UnsafeSelection('Focus changed during inspection.')
+        reader.revalidate(selection, expected_context=(before, after))
+        print('PASS: Selection and all character boundaries verified.')
+        print('Actual editing support must still be tested with the hotkey.')
+    except (SelectionUnavailable, UnsafeSelection) as error:
+        print(f'STOP: {error}')
     except Exception as error:
-        print(
-            f"Inspection failed: "
-            f"{type(error).__name__}: {error}"
-        )
+        print(f'STOP: {type(error).__name__}.')
+    finally:
+        print('No simulated input or clipboard operations were performed.')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

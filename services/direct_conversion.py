@@ -6,7 +6,7 @@ import time
 import win32gui
 
 from core.converter import convert_text
-from system.ui_automation import SelectionReader, SelectionUnavailable, UnsafeSelection
+from system.ui_automation import SelectionReader, SelectionUnavailable, NoSelection, UnsafeSelection
 from system.unicode_input import (
     build_unicode_inputs, send_unicode_inputs, normalize_line_endings,
     InputVerificationError,
@@ -31,6 +31,7 @@ def wait_for_edit(reader, element, guard, expected_document, expected_prefix):
         guard()
         if (reader.document_text(element) == expected_document
                 and reader.caret_prefix(element) == expected_prefix):
+            guard()
             return
         if time.monotonic() >= deadline:
             raise InputVerificationError("Editor did not acknowledge input.")
@@ -39,36 +40,45 @@ def wait_for_edit(reader, element, guard, expected_document, expected_prefix):
 
 def try_direct_conversion(source, target, window):
     reader = SelectionReader.create()
-    element = reader.automation.GetFocusedElement()
-    if not element or element.CurrentIsPassword or not element.CurrentIsEnabled or not element.CurrentHasKeyboardFocus:
+    focus = reader.automation.GetFocusedElement()
+    if not focus or focus.CurrentIsPassword or not focus.CurrentIsEnabled or not focus.CurrentHasKeyboardFocus:
         raise UnsafeSelection('Focused element is not eligible.')
-    control_class = element.CurrentClassName
+    control_class = focus.CurrentClassName
+    element = focus
 
     def guard():
         if win32gui.GetForegroundWindow() != window:
             raise UnsafeSelection('Active window changed.')
         current = reader.automation.GetFocusedElement()
-        if (not current or not reader.automation.CompareElements(element, current)
+        if (not current or not reader.automation.CompareElements(focus, current)
                 or current.CurrentIsPassword or not current.CurrentIsEnabled
                 or not current.CurrentHasKeyboardFocus):
             raise UnsafeSelection('Focused element changed or is not eligible.')
+        reader.validate_provider(current, element)
 
     guard()
     try:
-        selection = reader.read()
-    except SelectionUnavailable as error:
+        selection = reader.read(focus)
+    except NoSelection:
+        return DirectOutcome('no_text', 'No selected text.')
+    except SelectionUnavailable:
         if control_class == 'native-edit-context':
             return DirectOutcome('fallback', 'Selection is not exposed.', guard)
-        return DirectOutcome('no_text', f'No exposed selected text. {error} (control: {control_class}).')
+        return DirectOutcome('direct_unavailable', 'Editor does not expose a verified selection; clipboard was not accessed.')
 
-    if not reader.automation.CompareElements(element, selection.element):
-        raise UnsafeSelection('Focused element changed.')
+    element = selection.element
+    guard()
+    # Read-only range validation does not establish that a provider handles
+    # selection and injected input correctly. Only use the manually verified
+    # native editor path; other editors require a dedicated editing adapter.
+    if (control_class != 'RichEditD2DPT'
+            or element.CurrentClassName != 'RichEditD2DPT'
+            or not reader.automation.CompareElements(focus, element)):
+        return DirectOutcome('direct_unavailable',
+            'Direct editing is not validated for this provider; no input or clipboard operations were performed.')
     converted = convert_text(selection.text, source, target)
     if converted == selection.text:
         return DirectOutcome('unchanged_text', 'Selected text does not require conversion.')
-    # Limit direct input to the editor control verified by manual tests.
-    if control_class != 'RichEditD2DPT':
-        return DirectOutcome('fallback', 'Direct input not validated for this control.', guard)
     # Layout conversion is a one-to-one mapping. Keep line endings, spaces,
     # unchanged characters and the rest of the selection in place.
     original = normalize_line_endings(selection.text)
@@ -87,7 +97,7 @@ def try_direct_conversion(source, target, window):
     guard()
     if reader.document_text(element) != original_document:
         raise UnsafeSelection('Document changed before input.')
-    reader.revalidate(selection)
+    reader.revalidate(selection, expected_context=(before, after))
     guard()
 
     current = original
@@ -106,14 +116,14 @@ def try_direct_conversion(source, target, window):
             guard()
             # Detect focus/selection changes while the character range was located.
             if previous_caret is None:
-                reader.revalidate(selection)
+                reader.revalidate(selection, expected_context=(before, after))
             elif reader.caret_prefix(element) != previous_caret:
                 raise UnsafeSelection("Caret moved before character selection.")
             reader.select_character(character)
             guard()
             if reader.document_text(element) != prefix + old + suffix:
                 raise UnsafeSelection("Document changed before character input.")
-            reader.revalidate(character)
+            reader.revalidate(character, expected_context=(prefix, suffix))
             guard()
             # Only one character is selected here. The rest of the original
             # text survives even if SendInput or the acknowledgement fails.

@@ -5,7 +5,7 @@ import pytest
 
 from services.direct_conversion import try_direct_conversion, DirectOutcome
 from services.conversion import convert_selection, ConversionStatus
-from system.ui_automation import SelectionUnavailable, UnsafeSelection
+from system.ui_automation import SelectionUnavailable, NoSelection, UnsafeSelection
 from system.unicode_input import UnicodeInputError, InputVerificationError
 
 
@@ -85,7 +85,7 @@ def test_changed_selection_never_sends(reader):
 
 def test_no_selection_in_notepad(reader):
     obj, _, send, acknowledge = reader
-    obj.read.side_effect = SelectionUnavailable()
+    obj.read.side_effect = NoSelection()
     assert try_direct_conversion('en', 'ru', 100).status == 'no_text'
     send.assert_not_called()
 
@@ -112,7 +112,7 @@ def test_fallback_passes_focus_guard():
     with patch('services.conversion.win32gui.GetForegroundWindow', return_value=100), \
          patch('services.conversion.try_direct_conversion', return_value=DirectOutcome('fallback', '', guard)), \
          patch('services.conversion.perform_conversion') as clipboard:
-        convert_selection('en', 'ru')
+        convert_selection('en', 'ru', allow_clipboard_fallback=True)
         assert clipboard.call_args.kwargs['fallback_guard'] is guard
         assert clipboard.call_args.kwargs['expected_window'] == 100
 
@@ -213,3 +213,165 @@ def test_reverse_multiline_preserves_blank_lines(reader):
     assert try_direct_conversion("ru", "en", 100).status == "input_verified"
     assert obj.document_text.return_value == "before ghbdtn\n\nvbh after"
     assert send.call_count == 9
+
+
+def test_generic_provider_is_read_only_until_validated(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'ProseMirror'
+    assert try_direct_conversion('en', 'ru', 100).status == 'direct_unavailable'
+    assert obj.document_text.return_value == 'before ghbdtn after'
+    obj.character_range.assert_not_called()
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+
+
+def test_generic_provider_with_verified_boundaries_still_cannot_edit(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'OtherEditor'
+    assert try_direct_conversion('en', 'ru', 100).status == 'direct_unavailable'
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+
+
+def test_strict_default_never_uses_clipboard():
+    with patch('services.conversion.win32gui.GetForegroundWindow', return_value=100), \
+         patch('services.conversion.try_direct_conversion', return_value=DirectOutcome('fallback', '', Mock())), \
+         patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru')
+        assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+        clipboard.assert_not_called()
+
+
+def test_unavailable_generic_editor_does_not_fall_back(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'OtherEditor'
+    obj.read.side_effect = SelectionUnavailable()
+    assert try_direct_conversion('en', 'ru', 100).status == 'direct_unavailable'
+    send.assert_not_called()
+
+
+def test_unvalidated_provider_does_not_fall_back_even_when_opted_in(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'OtherEditor'
+    with patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', allow_clipboard_fallback=True)
+        assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+        clipboard.assert_not_called()
+    send.assert_not_called()
+    obj.select_character.assert_not_called()
+
+
+def test_generic_provider_with_too_many_edits_does_not_select(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'OtherEditor'
+    obj.read.return_value.text = 'a' * 257
+    obj.document_text.return_value = 'before ' + 'a' * 257 + ' after'
+    assert try_direct_conversion('en', 'ru', 100).status == 'direct_unavailable'
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize('use_ancestor', [False, True])
+def test_unvalidated_provider_cannot_edit_with_real_reader(use_ancestor):
+    """Use a mutable simulated UIA provider, not a mocked SelectionReader."""
+    from system.ui_automation import SelectionReader
+
+    state = SimpleNamespace(document='START\nghbdtn\n\nvbh\nEND', start=6, end=17)
+    editor = Mock()
+    editor.CurrentClassName = 'GenericEditor'
+    editor.CurrentControlType = 50004
+    editor.CurrentProcessId = 7
+    editor.CurrentIsPassword = False
+    editor.CurrentIsEnabled = True
+    editor.CurrentHasKeyboardFocus = not use_ancestor
+
+    class Range:
+        def __init__(self, start, end):
+            self.start, self.end = start, end
+
+        def Clone(self):
+            return Range(self.start, self.end)
+
+        def GetText(self, limit):
+            return state.document[self.start:self.end][:limit]
+
+        def GetAttributeValue(self, attribute):
+            return False
+
+        def GetEnclosingElement(self):
+            return editor
+
+        def Compare(self, other):
+            return self.start == other.start and self.end == other.end
+
+        def CompareEndpoints(self, endpoint, other, other_endpoint):
+            a = self.start if endpoint == 0 else self.end
+            b = other.start if other_endpoint == 0 else other.end
+            return (a > b) - (a < b)
+
+        def MoveEndpointByRange(self, endpoint, other, other_endpoint):
+            self.move(endpoint, other.start if other_endpoint == 0 else other.end)
+
+        def move(self, endpoint, value):
+            if endpoint == 0:
+                self.start = value
+                self.end = max(self.end, value)
+            else:
+                self.end = value
+                self.start = min(self.start, value)
+
+        def MoveEndpointByUnit(self, endpoint, unit, count):
+            old = self.start if endpoint == 0 else self.end
+            new = min(len(state.document), max(0, old + count))
+            self.move(endpoint, new)
+            return new - old
+
+        def Select(self):
+            state.start, state.end = self.start, self.end
+
+    class Pattern:
+        @property
+        def DocumentRange(self):
+            return Range(0, len(state.document))
+
+        def GetSelection(self):
+            return SimpleNamespace(Length=1, GetElement=lambda _: Range(state.start, state.end))
+
+        def QueryInterface(self, _):
+            return self
+
+    editor.GetCurrentPattern.return_value = Pattern()
+    focus = editor
+    if use_ancestor:
+        focus = Mock()
+        focus.CurrentClassName = 'native-edit-context'
+        focus.CurrentControlType = 50004
+        focus.CurrentProcessId = 7
+        focus.CurrentIsEnabled = True
+        focus.CurrentIsPassword = False
+        focus.CurrentHasKeyboardFocus = True
+        focus.GetCurrentPattern.return_value = None
+    automation = Mock()
+    automation.GetFocusedElement.return_value = focus
+    automation.CompareElements.side_effect = lambda a, b: a is b
+    automation.RawViewWalker.GetParentElement.side_effect = lambda e: editor if use_ancestor and e is focus else None
+    reader = SelectionReader(automation, SimpleNamespace(UIA_TextPatternId=1, IUIAutomationTextPattern=object(), UIA_IsReadOnlyAttributeId=2))
+
+    def send(events):
+        assert state.end - state.start == 1
+        char = chr(events[0].ki.wScan)
+        state.document = state.document[:state.start] + char + state.document[state.end:]
+        state.start += 1
+        state.end = state.start
+        return len(events)
+
+    with patch('services.direct_conversion.SelectionReader.create', return_value=reader), \
+         patch('services.direct_conversion.win32gui.GetForegroundWindow', return_value=100), \
+         patch('services.direct_conversion.send_unicode_inputs', side_effect=send) as input_send, \
+         patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru')
+    assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+    assert state.document == 'START\nghbdtn\n\nvbh\nEND'
+    assert (state.start, state.end) == (6, 17)
+    input_send.assert_not_called()
+    clipboard.assert_not_called()

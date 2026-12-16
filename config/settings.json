@@ -25,6 +25,9 @@
             "key": "0x7A"
         }
     },
+    "conversion": {
+        "allow_clipboard_fallback": false
+    },
     "timing": {
         "copy_timeout": 2.0,
         "paste_delay": 1.5,

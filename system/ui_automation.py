@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from system.unicode_input import normalize_line_endings
 
 MAX_DOCUMENT_UNITS = 65536
+MAX_SELECTION_UNITS = 4096
+MAX_PARENT_DEPTH = 6
+EDIT_CONTROL = 50004
+DOCUMENT_CONTROL = 50030
 
 
 def bounded_text(text_range):
@@ -17,6 +21,10 @@ def bounded_text(text_range):
 
 class SelectionUnavailable(RuntimeError):
     pass
+
+class NoSelection(SelectionUnavailable):
+    """The provider explicitly reports a collapsed selection."""
+
 
 class UnsafeSelection(RuntimeError):
     pass
@@ -39,12 +47,40 @@ class SelectionReader:
         from comtypes.gen import UIAutomationClient as UIA
         return cls(CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation), UIA)
 
-    def read(self):
-        element = self.automation.GetFocusedElement()
-        if not element:
-            raise UnsafeSelection('No focused element.')
-        if element.CurrentIsPassword or not element.CurrentIsEnabled or not element.CurrentHasKeyboardFocus:
-            raise UnsafeSelection('Focused element is not eligible.')
+    def _eligible(self, element, *, focused=False):
+        if (not element or element.CurrentIsPassword or not element.CurrentIsEnabled
+                or (focused and not element.CurrentHasKeyboardFocus)):
+            raise UnsafeSelection('Text element is not eligible.')
+
+    def _parents(self, focus):
+        """Walk only a small, same-process chain; never search the whole page."""
+        walker = self.automation.RawViewWalker
+        current = focus
+        for _ in range(MAX_PARENT_DEPTH):
+            parent = walker.GetParentElement(current)
+            if not parent or parent.CurrentProcessId != focus.CurrentProcessId:
+                break
+            self._eligible(parent)
+            yield parent
+            current = parent
+
+    def validate_provider(self, focus, provider):
+        """A provider must be the focus itself or its verified edit ancestor."""
+        self._eligible(focus, focused=True)
+        self._eligible(provider)
+        if self.automation.CompareElements(focus, provider):
+            return
+        if (focus.CurrentClassName != 'native-edit-context'
+                or provider.CurrentControlType != EDIT_CONTROL):
+            raise UnsafeSelection('Text provider is not the focused editor.')
+        if not any(self.automation.CompareElements(parent, provider)
+                   for parent in self._parents(focus)):
+            raise UnsafeSelection('Focused editor ancestry changed.')
+
+    def _read_from(self, element, focus):
+        self.validate_provider(focus, element)
+        if element.CurrentControlType not in (EDIT_CONTROL, DOCUMENT_CONTROL):
+            raise UnsafeSelection('Focused control is not a text editor.')
         pattern = element.GetCurrentPattern(self.api.UIA_TextPatternId)
         if not pattern:
             raise SelectionUnavailable('TextPattern unavailable.')
@@ -54,20 +90,56 @@ class SelectionReader:
         if ranges.Length != 1:
             raise UnsafeSelection('Multiple selected ranges.')
         text_range = ranges.GetElement(0)
-        text = text_range.GetText(4097)
-        if not text:
-            # Chromium's native edit context does not reliably expose text ranges.
+        if not text_range:
+            raise SelectionUnavailable('Text range unavailable.')
+        collapsed = text_range.CompareEndpoints(0, text_range, 1) == 0
+        if collapsed:
             if element.CurrentClassName == 'native-edit-context':
-                raise SelectionUnavailable('Text is not exposed by native-edit-context.')
-            if text_range.CompareEndpoints(0, text_range, 1) == 0:
-                raise SelectionUnavailable('Selection is empty (caret only).')
-            raise SelectionUnavailable('Non-empty range returned no text.')
-        if len(text) > 4096:
-            raise UnsafeSelection('Selection exceeds limit.')
+                raise SelectionUnavailable('Native edit context does not expose a range.')
+            raise NoSelection('Selection is empty (caret only).')
         readonly = text_range.GetAttributeValue(self.api.UIA_IsReadOnlyAttributeId)
         if readonly is not False and not (type(readonly) is int and readonly == 0):
             raise UnsafeSelection('Selection is read-only or editability is unknown.')
+        # For an ancestor, reject a selection associated with another child.
+        if not self.automation.CompareElements(element, focus):
+            enclosing = text_range.GetEnclosingElement()
+            if not enclosing or not (
+                self.automation.CompareElements(enclosing, element)
+                or self.automation.CompareElements(enclosing, focus)
+            ):
+                raise UnsafeSelection('Ancestor selection belongs to another element.')
+        text = text_range.GetText(MAX_SELECTION_UNITS + 1)
+        if not text:
+            raise SelectionUnavailable('Non-empty range returned no text.')
+        if len(text.encode('utf-16-le')) // 2 > MAX_SELECTION_UNITS:
+            raise UnsafeSelection('Selection exceeds limit.')
         return Selection(element, text_range.Clone(), text)
+
+    def read(self, focus=None):
+        if focus is None:
+            focus = self.automation.GetFocusedElement()
+        self._eligible(focus, focused=True)
+        try:
+            return self._read_from(focus, focus)
+        except NoSelection:
+            raise
+        except SelectionUnavailable:
+            if focus.CurrentClassName != 'native-edit-context':
+                raise
+        # A Chromium/Electron auxiliary input element may have an editable
+        # ancestor with a real selection. Never use a page/document ancestor.
+        for parent in self._parents(focus):
+            if parent.CurrentControlType in (DOCUMENT_CONTROL, 50032):  # Document, Window
+                break
+            if parent.CurrentControlType == EDIT_CONTROL:
+                try:
+                    return self._read_from(parent, focus)
+                except NoSelection:
+                    raise
+                except SelectionUnavailable:
+                    # Do not keep looking once the nearest edit provider is found.
+                    break
+        raise SelectionUnavailable('No usable selection exposed by the focused editor.')
 
     def document_range(self, element):
         pattern = element.GetCurrentPattern(self.api.UIA_TextPatternId)
@@ -180,9 +252,13 @@ class SelectionReader:
         prefix.MoveEndpointByRange(1, caret, 0)
         return bounded_text(prefix)
 
-    def revalidate(self, original):
-        current = self.read()
+    def revalidate(self, original, *, expected_context=None):
+        focus = self.automation.GetFocusedElement()
+        current = self._read_from(original.element, focus)
         if not self.automation.CompareElements(original.element, current.element):
             raise UnsafeSelection('Focused element changed.')
         if original.text != current.text or not original.text_range.Compare(current.text_range):
             raise UnsafeSelection('Selection changed.')
+        if expected_context is not None and self.document_context(current) != expected_context:
+            raise UnsafeSelection('Selection context changed.')
+        return current

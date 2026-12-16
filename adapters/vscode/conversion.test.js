@@ -1,0 +1,62 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { convertText, convertSelection } = require("./conversion");
+const layouts = require("./layouts.json");
+
+function fixture(text, start, end, accept = true) {
+    let value = text;
+    const selection = { start, end, isEmpty: start === end, isEqual(other) { return start === other.start && end === other.end; } };
+    const document = { uri: {scheme: "file"}, version: 1, isClosed: false, getText(range) { return value.slice(range.start, range.end); } };
+    let calls = 0;
+    const editor = { document, selection, selections: [selection], async edit(callback, options) {
+        calls++;
+        assert.deepEqual(options, {undoStopBefore: true, undoStopAfter: true});
+        let pending;
+        callback({ replace(range, replacement) { pending = {range, replacement}; }});
+        if (!accept) return false;
+        value = value.slice(0, pending.range.start) + pending.replacement + value.slice(pending.range.end);
+        document.version++;
+        return true;
+    }};
+    return { vscode: {window: {activeTextEditor: editor}}, editor, value: () => value, calls: () => calls };
+}
+
+test("all physical layout keys round trip", () => {
+    const en = Object.keys(layouts.en_to_ru).join("");
+    const ru = Object.keys(layouts.ru_to_en).join("");
+    assert.equal(en.length, 94);
+    assert.equal(ru.length, 94);
+    assert.equal(convertText(convertText(en, "en_to_ru"), "ru_to_en"), en);
+    assert.equal(convertText(convertText(ru, "ru_to_en"), "en_to_ru"), ru);
+});
+test("multiline conversion preserves surrounding text and emoji", async () => {
+    const input = "START\r\nghbdtn 😊\r\n\r\nvbh\r\nEND";
+    const selected = "ghbdtn 😊\r\n\r\nvbh";
+    const f = fixture(input, 7, 7 + selected.length);
+    assert.equal(await convertSelection(f.vscode, "en_to_ru"), "Selection converted and verified.");
+    assert.equal(f.value(), "START\r\nпривет 😊\r\n\r\nмир\r\nEND");
+    assert.equal(f.calls(), 1);
+    assert.equal(await convertSelection(f.vscode, "ru_to_en"), "Selection converted and verified.");
+    assert.equal(f.value(), input);
+});
+test("empty selection is not edited", async () => {
+    const f = fixture("ghbdtn", 2, 2);
+    assert.equal(await convertSelection(f.vscode, "en_to_ru"), "Select one text range.");
+    assert.equal(f.calls(), 0);
+});
+test("rejected edit does not retry", async () => {
+    const f = fixture("ghbdtn", 0, 6, false);
+    assert.equal(await convertSelection(f.vscode, "en_to_ru"), "Editor rejected the edit.");
+    assert.equal(f.calls(), 1);
+    assert.equal(f.value(), "ghbdtn");
+});
+test("multiple selections and unsupported documents are not edited", async () => {
+    const f = fixture("ghbdtn", 0, 6);
+    f.editor.selections.push(f.editor.selection);
+    assert.equal(await convertSelection(f.vscode, "en_to_ru"), "Select one text range.");
+    f.editor.selections.pop();
+    f.editor.document.uri.scheme = "vscode-remote";
+    assert.equal(await convertSelection(f.vscode, "en_to_ru"), "No eligible editor.");
+    assert.equal(f.calls(), 0);
+});

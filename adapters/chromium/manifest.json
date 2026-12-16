@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "KeySwitcher Field Adapter",
+  "version": "0.0.1",
+  "description": "Convert a selected range in a standard editable web field without the clipboard.",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "background": {
+    "service_worker": "background.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "KeySwitcher \u2014 use assigned keyboard shortcuts"
+  },
+  "commands": {
+    "en_to_ru": {
+      "description": "Convert English to Russian"
+    },
+    "ru_to_en": {
+      "description": "Convert Russian to English"
+    }
+  }
+}
