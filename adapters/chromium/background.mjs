@@ -31,7 +31,9 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
         busy.delete(id);
         try {
             await chrome.action.setBadgeText({ tabId: id, text: status === "verified-dom" ? "OK" : "!" });
-            await chrome.action.setTitle({ tabId: id, title: "KeySwitcher: " + (messages[status] || messages.error) });
+            const diagnostic = typeof status === "string" && /^unverified:(?:command|interrupted|focus-or-eligibility|text|structure(?:-tree|-content|-class|-data(?:\[[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)(?:;[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)){0,3}\])?|-style|-attributes)?|caret)(?:,(?:command|interrupted|focus-or-eligibility|text|structure(?:-tree|-content|-class|-data(?:\[[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)(?:;[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)){0,3}\])?|-style|-attributes)?|caret))*$/.test(status);
+            const message = diagnostic ? "Edit not verified (" + status.slice(11) + "); inspect the field before retrying." : (messages[status] || messages.error);
+            await chrome.action.setTitle({ tabId: id, title: "KeySwitcher: " + message });
         } catch (_) { /* Tab may have closed. */ }
     }
 });

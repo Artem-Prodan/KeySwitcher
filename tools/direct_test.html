@@ -22,6 +22,10 @@ vbh
 END</textarea>
 <h2 id="editable-label">Contenteditable</h2>
 <div contenteditable="true" role="textbox" aria-labelledby="editable-label" aria-multiline="true" spellcheck="false">ghbdtn</div>
+<h2>Rich contenteditable (preserve formatting and blank paragraph)</h2>
+<div id="rich" contenteditable="true" role="textbox" aria-multiline="true" spellcheck="false"><p>START</p><p><strong>ghb</strong>dtn 😊</p><p><br></p><p>vbh</p><p>END</p></div>
+<h2>Protected embedded element (must not change)</h2>
+<div id="protected" contenteditable="true" spellcheck="false">ghbdtn <span contenteditable="false">LOCKED</span></div>
 <label for="readonly">Read-only input (must not change)</label>
 <input id="readonly" type="text" value="ghbdtn" readonly>
 <label for="password">Disposable password fixture (must not change)</label>
