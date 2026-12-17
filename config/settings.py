@@ -26,6 +26,7 @@ DEFAULT_SETTINGS = {
             "key": "0x7A",
         },
     },
+    "animation": {"delay_ms": 25},
     "conversion": {
         "allow_clipboard_fallback": False,
     },
@@ -107,6 +108,10 @@ def validate_settings(settings: dict) -> None:
 
     if type(settings["conversion"]["allow_clipboard_fallback"]) is not bool:
         raise ValueError("Invalid clipboard fallback setting.")
+
+    delay = settings["animation"]["delay_ms"]
+    if type(delay) is not int or not 0 <= delay <= 150:
+        raise ValueError("Invalid animation delay.")
 
     logging_settings = settings["logging"]
 

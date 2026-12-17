@@ -228,10 +228,10 @@ class SelectionReader:
                 break
         raise UnsafeSelection("Exact character boundaries could not be verified.")
 
-    def select_character(self, selection):
+    def select_character(self, selection, *, expected_context=None):
         """Select only the verified character; never type over an unknown range."""
         selection.text_range.Select()
-        self.revalidate(selection)
+        self.revalidate(selection, expected_context=expected_context)
 
     def document_text(self, element):
         return bounded_text(self.document_range(element))

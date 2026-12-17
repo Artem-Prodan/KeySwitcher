@@ -25,7 +25,8 @@ def reader():
         assert obj.document_text.return_value == prefix + old + suffix
         return SimpleNamespace(element=element, text=old, prefix=prefix, suffix=suffix)
 
-    def select_character(character):
+    def select_character(character, *, expected_context=None):
+        assert expected_context == (character.prefix, character.suffix)
         current['character'] = character
 
     def apply_input(events):
@@ -375,3 +376,33 @@ def test_unvalidated_provider_cannot_edit_with_real_reader(use_ancestor):
     assert (state.start, state.end) == (6, 17)
     input_send.assert_not_called()
     clipboard.assert_not_called()
+
+
+def test_animation_revalidates_before_input(reader):
+    obj, _, send, _ = reader
+    with patch('services.direct_conversion.time.sleep') as delay:
+        assert try_direct_conversion('en', 'ru', 100, delay_ms=25).status == 'input_verified'
+    assert delay.call_count == 6
+    assert send.call_count == 6
+
+
+def test_animation_context_change_stops_before_input(reader):
+    obj, _, send, _ = reader
+    def interrupt(_):
+        obj.revalidate.side_effect = UnsafeSelection('Selection context changed.')
+    with patch('services.direct_conversion.time.sleep', side_effect=interrupt):
+        with pytest.raises(UnsafeSelection):
+            try_direct_conversion('en', 'ru', 100, delay_ms=25)
+    send.assert_not_called()
+
+
+def test_direct_performance_log_contains_only_metrics(reader):
+    obj, _, _, _ = reader
+    import logging
+    logger = logging.getLogger('keyswitcher')
+    with patch.object(logger, 'isEnabledFor', return_value=True), patch.object(logger, 'debug') as debug:
+        assert try_direct_conversion('en', 'ru', 100).status == 'input_verified'
+    args = debug.call_args.args
+    assert args[1:4] == ('input_verified', 6, 6)
+    assert 'ghbdtn' not in str(args) and 'привет' not in str(args)
+    assert all(isinstance(value, float) and value >= 0 for value in args[4:])

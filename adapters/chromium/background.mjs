@@ -6,8 +6,8 @@ const messages = {
     "unsupported": "Unsupported or protected field.",
     "no-selection": "Select text first.",
     "unchanged": "Text is unchanged.",
-    "cancelled": "The page cancelled the edit.",
-    "changed": "Field or selection changed; cancelled.",
+    "cancelled": "The page cancelled the edit; inspect for partial conversion.",
+    "changed": "Field or selection changed; inspect for partial conversion.",
     "unverified": "Edit not verified; inspect the field before retrying.",
     "error": "Operation unavailable or not verified; inspect the field.",
 };
@@ -20,8 +20,9 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
     try {
         const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (active?.id !== id) return;
+        const {delayMs = 25} = await chrome.storage.local.get("delayMs");
         const results = await chrome.scripting.executeScript({
-            target: { tabId: id }, func: convertActiveField, args: [layouts[command]],
+            target: { tabId: id }, func: convertActiveField, args: [layouts[command], delayMs],
         });
         status = results[0]?.result ?? "error";
     } catch (_) {

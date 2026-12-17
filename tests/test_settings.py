@@ -313,3 +313,11 @@ def test_invalid_clipboard_fallback_setting(value):
     config['conversion']['allow_clipboard_fallback'] = value
     with pytest.raises(ValueError, match='Invalid clipboard fallback'):
         settings.validate_settings(config)
+
+
+@pytest.mark.parametrize("value", [-1, 151, True, 2.5, "25"])
+def test_invalid_animation_delay(value):
+    config = deepcopy(settings.DEFAULT_SETTINGS)
+    config["animation"]["delay_ms"] = value
+    with pytest.raises(ValueError, match="Invalid animation"):
+        settings.validate_settings(config)

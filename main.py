@@ -187,7 +187,8 @@ def run_engine(stop_event=None):
                 copy_timeout=timing["copy_timeout"],
                 paste_delay=timing["paste_delay"],
                 expected_window=target_window,
-                allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"]
+                allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"],
+                animation_delay_ms=settings["animation"]["delay_ms"]
             )
 
             if result.status in INFORMATIONAL_STATUSES:

@@ -5,7 +5,8 @@
   "description": "Convert a selected range in a standard editable web field without the clipboard.",
   "permissions": [
     "activeTab",
-    "scripting"
+    "scripting",
+    "storage"
   ],
   "background": {
     "service_worker": "background.mjs",
@@ -21,5 +22,6 @@
     "ru_to_en": {
       "description": "Convert Russian to English"
     }
-  }
+  },
+  "options_page": "options.html"
 }

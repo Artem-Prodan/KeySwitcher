@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from typing import Callable
 import time
+import logging
+from contextlib import contextmanager
 
 import win32gui
 
@@ -38,100 +40,154 @@ def wait_for_edit(reader, element, guard, expected_document, expected_prefix):
         time.sleep(ACK_POLL_INTERVAL)
 
 
-def try_direct_conversion(source, target, window):
-    reader = SelectionReader.create()
-    focus = reader.automation.GetFocusedElement()
-    if not focus or focus.CurrentIsPassword or not focus.CurrentIsEnabled or not focus.CurrentHasKeyboardFocus:
-        raise UnsafeSelection('Focused element is not eligible.')
-    control_class = focus.CurrentClassName
-    element = focus
+class DirectTiming:
+    """Collect aggregate elapsed times only; never retain document text."""
 
-    def guard():
-        if win32gui.GetForegroundWindow() != window:
-            raise UnsafeSelection('Active window changed.')
-        current = reader.automation.GetFocusedElement()
-        if (not current or not reader.automation.CompareElements(focus, current)
-                or current.CurrentIsPassword or not current.CurrentIsEnabled
-                or not current.CurrentHasKeyboardFocus):
-            raise UnsafeSelection('Focused element changed or is not eligible.')
-        reader.validate_provider(current, element)
+    def __init__(self):
+        self.logger = logging.getLogger("keyswitcher")
+        self.enabled = self.logger.isEnabledFor(logging.DEBUG)
+        self.totals = {name: 0.0 for name in (
+            "prepare", "validate", "locate", "select", "animation", "submit", "ack"
+        )}
+        self.completed = 0
+        self.submitted = 0
+        self.started = time.perf_counter() if self.enabled else 0.0
 
-    guard()
+    @contextmanager
+    def phase(self, name):
+        if not self.enabled:
+            yield
+            return
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.totals[name] += time.perf_counter() - started
+
+    def report(self, status):
+        if self.enabled:
+            elapsed = (time.perf_counter() - self.started) * 1000
+            self.logger.debug(
+                "direct_perf: status=%s submitted=%d verified=%d total_ms=%.1f "
+                "prepare_ms=%.1f validate_ms=%.1f locate_ms=%.1f select_ms=%.1f "
+                "animation_ms=%.1f submit_ms=%.1f ack_ms=%.1f",
+                status, self.submitted, self.completed, elapsed,
+                *(value * 1000 for value in self.totals.values())
+            )
+
+
+def try_direct_conversion(source, target, window, *, delay_ms=0):
+    timing = DirectTiming()
+    status = "aborted"
     try:
-        selection = reader.read(focus)
-    except NoSelection:
-        return DirectOutcome('no_text', 'No selected text.')
-    except SelectionUnavailable:
-        if control_class == 'native-edit-context':
-            return DirectOutcome('fallback', 'Selection is not exposed.', guard)
-        return DirectOutcome('direct_unavailable', 'Editor does not expose a verified selection; clipboard was not accessed.')
+        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing)
+        status = result.status
+        return result
+    finally:
+        timing.report(status)
 
-    element = selection.element
-    guard()
-    # Read-only range validation does not establish that a provider handles
-    # selection and injected input correctly. Only use the manually verified
-    # native editor path; other editors require a dedicated editing adapter.
-    if (control_class != 'RichEditD2DPT'
-            or element.CurrentClassName != 'RichEditD2DPT'
-            or not reader.automation.CompareElements(focus, element)):
-        return DirectOutcome('direct_unavailable',
-            'Direct editing is not validated for this provider; no input or clipboard operations were performed.')
-    converted = convert_text(selection.text, source, target)
-    if converted == selection.text:
-        return DirectOutcome('unchanged_text', 'Selected text does not require conversion.')
-    # Layout conversion is a one-to-one mapping. Keep line endings, spaces,
-    # unchanged characters and the rest of the selection in place.
-    original = normalize_line_endings(selection.text)
-    converted = normalize_line_endings(converted)
-    if len(original) != len(converted):
-        raise UnsafeSelection("Conversion changes the number of characters.")
-    try:
-        steps = [(index, old, new, build_unicode_inputs(new))
-                 for index, (old, new) in enumerate(zip(original, converted))
-                 if old != new]
-    except ValueError as error:
-        raise UnsafeSelection("Selection is outside direct input limits.") from error
-    before, after = reader.document_context(selection)
-    original_document = before + original + after
-    reader.revalidate(selection)
-    guard()
-    if reader.document_text(element) != original_document:
-        raise UnsafeSelection('Document changed before input.')
-    reader.revalidate(selection, expected_context=(before, after))
-    guard()
+def _try_direct_conversion(source, target, window, *, delay_ms, timing):
+    if type(delay_ms) is not int or not 0 <= delay_ms <= 150:
+        raise ValueError("Invalid animation delay.")
+    with timing.phase("prepare"):
+        reader = SelectionReader.create()
+        focus = reader.automation.GetFocusedElement()
+        if not focus or focus.CurrentIsPassword or not focus.CurrentIsEnabled or not focus.CurrentHasKeyboardFocus:
+            raise UnsafeSelection('Focused element is not eligible.')
+        control_class = focus.CurrentClassName
+        element = focus
+
+        def guard():
+            if win32gui.GetForegroundWindow() != window:
+                raise UnsafeSelection('Active window changed.')
+            current = reader.automation.GetFocusedElement()
+            if (not current or not reader.automation.CompareElements(focus, current)
+                    or current.CurrentIsPassword or not current.CurrentIsEnabled
+                    or not current.CurrentHasKeyboardFocus):
+                raise UnsafeSelection('Focused element changed or is not eligible.')
+            reader.validate_provider(current, element)
+
+        guard()
+        try:
+            selection = reader.read(focus)
+        except NoSelection:
+            return DirectOutcome('no_text', 'No selected text.')
+        except SelectionUnavailable:
+            if control_class == 'native-edit-context':
+                return DirectOutcome('fallback', 'Selection is not exposed.', guard)
+            return DirectOutcome('direct_unavailable', 'Editor does not expose a verified selection; clipboard was not accessed.')
+
+        element = selection.element
+        guard()
+        # Read-only range validation does not establish that a provider handles
+        # selection and injected input correctly. Only use the manually verified
+        # native editor path; other editors require a dedicated editing adapter.
+        if (control_class != 'RichEditD2DPT'
+                or element.CurrentClassName != 'RichEditD2DPT'
+                or not reader.automation.CompareElements(focus, element)):
+            return DirectOutcome('direct_unavailable',
+                'Direct editing is not validated for this provider; no input or clipboard operations were performed.')
+        converted = convert_text(selection.text, source, target)
+        if converted == selection.text:
+            return DirectOutcome('unchanged_text', 'Selected text does not require conversion.')
+        # Layout conversion is a one-to-one mapping. Keep line endings, spaces,
+        # unchanged characters and the rest of the selection in place.
+        original = normalize_line_endings(selection.text)
+        converted = normalize_line_endings(converted)
+        if len(original) != len(converted):
+            raise UnsafeSelection("Conversion changes the number of characters.")
+        try:
+            steps = [(index, old, new, build_unicode_inputs(new))
+                     for index, (old, new) in enumerate(zip(original, converted))
+                     if old != new]
+        except ValueError as error:
+            raise UnsafeSelection("Selection is outside direct input limits.") from error
+        before, after = reader.document_context(selection)
+        # Context revalidation checks both the exact selection and full document.
+        reader.revalidate(selection, expected_context=(before, after))
+        guard()
 
     current = original
     previous_caret = None
     submitted = 0
     for index, old, new, events in steps:
         try:
-            guard()
-            if reader.document_text(element) != before + current + after:
-                raise UnsafeSelection("Document changed during conversion.")
-            if previous_caret is not None and reader.caret_prefix(element) != previous_caret:
-                raise UnsafeSelection("Caret moved during conversion.")
-            prefix = before + current[:index]
-            suffix = current[index + 1:] + after
-            character = reader.character_range(element, prefix, old, suffix)
-            guard()
-            # Detect focus/selection changes while the character range was located.
-            if previous_caret is None:
-                reader.revalidate(selection, expected_context=(before, after))
-            elif reader.caret_prefix(element) != previous_caret:
-                raise UnsafeSelection("Caret moved before character selection.")
-            reader.select_character(character)
-            guard()
-            if reader.document_text(element) != prefix + old + suffix:
-                raise UnsafeSelection("Document changed before character input.")
-            reader.revalidate(character, expected_context=(prefix, suffix))
-            guard()
-            # Only one character is selected here. The rest of the original
-            # text survives even if SendInput or the acknowledgement fails.
-            submitted += 1
-            send_unicode_inputs(events)
+            with timing.phase("validate"):
+                guard()
+                if previous_caret is not None and reader.caret_prefix(element) != previous_caret:
+                    raise UnsafeSelection("Caret moved during conversion.")
+                prefix = before + current[:index]
+                suffix = current[index + 1:] + after
+            with timing.phase("locate"):
+                # character_range checks the entire expected document itself.
+                character = reader.character_range(element, prefix, old, suffix)
+            with timing.phase("validate"):
+                guard()
+                if previous_caret is None:
+                    reader.revalidate(selection, expected_context=(before, after))
+                elif reader.caret_prefix(element) != previous_caret:
+                    raise UnsafeSelection("Caret moved before character selection.")
+            with timing.phase("select"):
+                # Selection verification includes the full document context.
+                reader.select_character(character, expected_context=(prefix, suffix))
+                guard()
+            if delay_ms:
+                with timing.phase("animation"):
+                    time.sleep(delay_ms / 1000)
+                with timing.phase("validate"):
+                    guard()
+                    reader.revalidate(character, expected_context=(prefix, suffix))
+                    guard()
+            # Never submit the next character until the previous one is verified.
+            with timing.phase("submit"):
+                submitted += 1
+                timing.submitted += 1
+                send_unicode_inputs(events)
             current = current[:index] + new + current[index + 1:]
             previous_caret = prefix + new
-            wait_for_edit(reader, element, guard, before + current + after, previous_caret)
+            with timing.phase("ack"):
+                wait_for_edit(reader, element, guard, before + current + after, previous_caret)
+            timing.completed += 1
         except Exception as error:
             if submitted == 0 and isinstance(error, UnsafeSelection):
                 raise

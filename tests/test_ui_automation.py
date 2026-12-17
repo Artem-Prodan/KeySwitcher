@@ -193,3 +193,13 @@ def test_ancestor_provider_no_longer_valid_after_tree_change():
     reader.automation.RawViewWalker.GetParentElement.side_effect = lambda _: None
     with pytest.raises(UnsafeSelection, match='ancestry changed'):
         reader.revalidate(selection)
+
+
+def test_select_character_checks_full_expected_context():
+    reader = SelectionReader(Mock(), Mock())
+    selection = Mock()
+    reader.revalidate = Mock(side_effect=UnsafeSelection('Selection context changed.'))
+    with pytest.raises(UnsafeSelection):
+        reader.select_character(selection, expected_context=('before', 'after'))
+    selection.text_range.Select.assert_called_once()
+    reader.revalidate.assert_called_once_with(selection, expected_context=('before', 'after'))

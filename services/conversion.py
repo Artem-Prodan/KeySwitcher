@@ -251,6 +251,7 @@ def convert_selection(
     expected_window: int | None = None,
     direct_enabled: bool = True,
     allow_clipboard_fallback: bool = False,
+    animation_delay_ms: int = 0,
 ) -> ConversionResult:
 
     if not _operation_lock.acquire(blocking=False):
@@ -272,7 +273,7 @@ def convert_selection(
             if expected_window is not None and window != expected_window:
                 return ConversionResult(ConversionStatus.WINDOW_CHANGED, "Active window changed.")
             expected_window = window
-            outcome = try_direct_conversion(source_layout, target_layout, window)
+            outcome = try_direct_conversion(source_layout, target_layout, window, delay_ms=animation_delay_ms)
             if outcome.status != "fallback":
                 return ConversionResult(ConversionStatus(outcome.status), outcome.message)
             if not allow_clipboard_fallback:

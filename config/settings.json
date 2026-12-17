@@ -25,6 +25,9 @@
             "key": "0x7A"
         }
     },
+    "animation": {
+        "delay_ms": 25
+    },
     "conversion": {
         "allow_clipboard_fallback": false
     },

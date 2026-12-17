@@ -27,6 +27,18 @@
         "title": "KeySwitcher: Russian to English",
         "enablement": "editorHasSelection && !editorReadonly"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "KeySwitcher",
+      "properties": {
+        "keyswitcher.animationDelayMs": {
+          "type": "integer",
+          "default": 25,
+          "minimum": 0,
+          "maximum": 150,
+          "description": "Delay before replacing each selected character, in milliseconds."
+        }
+      }
+    }
   }
 }
