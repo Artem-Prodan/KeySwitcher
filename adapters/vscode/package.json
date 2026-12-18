@@ -2,7 +2,7 @@
   "name": "keyswitcher-editor",
   "displayName": "KeySwitcher Editor Adapter",
   "description": "Convert a single selected text range without using the clipboard.",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "publisher": "keyswitcher-local",
   "engines": {
     "vscode": "^1.85.0"
@@ -13,7 +13,8 @@
   "main": "./extension.js",
   "activationEvents": [
     "onCommand:keyswitcher.enToRu",
-    "onCommand:keyswitcher.ruToEn"
+    "onCommand:keyswitcher.ruToEn",
+    "onCommand:keyswitcher.connectionStatus"
   ],
   "contributes": {
     "commands": [
@@ -26,6 +27,10 @@
         "command": "keyswitcher.ruToEn",
         "title": "KeySwitcher: Russian to English",
         "enablement": "editorHasSelection && !editorReadonly"
+      },
+      {
+        "command": "keyswitcher.connectionStatus",
+        "title": "KeySwitcher: Connection Status"
       }
     ],
     "configuration": {
@@ -36,9 +41,12 @@
           "default": 25,
           "minimum": 0,
           "maximum": 150,
-          "description": "Delay before replacing each selected character, in milliseconds."
+          "description": "Standalone delay in milliseconds. Desktop settings override this while connected."
         }
       }
     }
-  }
+  },
+  "extensionKind": [
+    "ui"
+  ]
 }

@@ -12,6 +12,7 @@ from services.conversion import (
 )
 
 from services.logging_setup import setup_logging
+from services.local_ipc import LocalIPC
 
 from system.hotkey import (
     MODIFIER_KEYS,
@@ -70,6 +71,7 @@ def main(stop_event=None):
 
 def run_engine(stop_event=None):
     registered_hotkeys = []
+    ipc = None
 
     logger = setup_logging(file_enabled=False)
 
@@ -118,6 +120,12 @@ def run_engine(stop_event=None):
                 modifier_names,
                 hotkey["key"]
             )
+
+        try:
+            ipc = LocalIPC(settings).start()
+            logger.info("Local adapter IPC started.")
+        except (OSError, KeyError, RuntimeError) as error:
+            logger.warning("Local adapter IPC unavailable: %s", type(error).__name__)
 
         logger.info("KeySwitcher is running.")
         if stop_event is not None:
@@ -210,6 +218,11 @@ def run_engine(stop_event=None):
         return 1
 
     finally:
+        if ipc is not None:
+            try:
+                ipc.close()
+            except OSError as error:
+                logger.warning("Local adapter IPC cleanup failed: %s", type(error).__name__)
         for hotkey_id in registered_hotkeys:
             try:
                 unregister_hotkey(hotkey_id)
