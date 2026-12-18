@@ -1,3 +1,4 @@
+import { desktopSettings } from "./native-settings.mjs";
 import { layouts } from "./layouts.mjs";
 import { convertActiveField } from "./convert-field.mjs";
 const busy = new Set();
@@ -9,6 +10,7 @@ const messages = {
     "cancelled": "The page cancelled the edit; inspect for partial conversion.",
     "changed": "Field or selection changed; inspect for partial conversion.",
     "unverified": "Edit not verified; inspect the field before retrying.",
+    "direction-disabled": "Direction disabled in Desktop settings.",
     "error": "Operation unavailable or not verified; inspect the field.",
 };
 
@@ -20,7 +22,15 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
     try {
         const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (active?.id !== id) return;
-        const {delayMs = 25} = await chrome.storage.local.get("delayMs");
+        const local = await chrome.storage.local.get("delayMs");
+        const desktop = await desktopSettings();
+        if (desktop.status === "connected" && !desktop.settings.enabled[command]) {
+            status = "direction-disabled"; return;
+        }
+        const delayMs = desktop.status === "connected" ? desktop.settings.animation.delay_ms : (local.delayMs ?? 25);
+        const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        const window = await chrome.windows.get(current?.windowId ?? active.windowId);
+        if (current?.id !== id || !window.focused) {status = "changed"; return;}
         const results = await chrome.scripting.executeScript({
             target: { tabId: id }, func: convertActiveField, args: [layouts[command], delayMs],
         });
