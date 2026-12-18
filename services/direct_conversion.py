@@ -76,17 +76,17 @@ class DirectTiming:
             )
 
 
-def try_direct_conversion(source, target, window, *, delay_ms=0):
+def try_direct_conversion(source, target, window, *, delay_ms=0, omnibox_identity=None):
     timing = DirectTiming()
     status = "aborted"
     try:
-        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing)
+        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing, omnibox_identity=omnibox_identity)
         status = result.status
         return result
     finally:
         timing.report(status)
 
-def _try_direct_conversion(source, target, window, *, delay_ms, timing):
+def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_identity=None):
     if type(delay_ms) is not int or not 0 <= delay_ms <= 150:
         raise ValueError("Invalid animation delay.")
     with timing.phase("prepare"):
@@ -96,6 +96,10 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing):
             raise UnsafeSelection('Focused element is not eligible.')
         control_class = focus.CurrentClassName
         element = focus
+        if omnibox_identity is not None:
+            if (control_class != 'OmniboxViewViews' or focus.CurrentControlType != 50004
+                    or tuple(focus.GetRuntimeId()) != omnibox_identity):
+                raise UnsafeSelection('Native browser address field changed.')
 
         def guard():
             if win32gui.GetForegroundWindow() != window:
@@ -113,7 +117,7 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing):
         except NoSelection:
             return DirectOutcome('no_text', 'No selected text.')
         except SelectionUnavailable:
-            if control_class == 'native-edit-context':
+            if omnibox_identity is None and control_class == 'native-edit-context':
                 return DirectOutcome('fallback', 'Selection is not exposed.', guard)
             return DirectOutcome('direct_unavailable', 'Editor does not expose a verified selection; clipboard was not accessed.')
 
@@ -122,8 +126,8 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing):
         # Read-only range validation does not establish that a provider handles
         # selection and injected input correctly. Only use the manually verified
         # native editor path; other editors require a dedicated editing adapter.
-        if (control_class != 'RichEditD2DPT'
-                or element.CurrentClassName != 'RichEditD2DPT'
+        expected_class = 'OmniboxViewViews' if omnibox_identity is not None else 'RichEditD2DPT'
+        if (control_class != expected_class or element.CurrentClassName != expected_class
                 or not reader.automation.CompareElements(focus, element)):
             return DirectOutcome('direct_unavailable',
                 'Direct editing is not validated for this provider; no input or clipboard operations were performed.')
@@ -143,6 +147,15 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing):
         except ValueError as error:
             raise UnsafeSelection("Selection is outside direct input limits.") from error
         before, after = reader.document_context(selection)
+        if omnibox_identity is not None:
+            # Experimental native toolbar path: require all character ranges before
+            # the first write. Do not edit long or multiline address-field selections.
+            if len(original) > 256 or any(c in before + original + after for c in ('\n', '\r', '\t')):
+                raise UnsafeSelection('Unsupported browser address-field selection.')
+            for index, old, _, _ in steps:
+                guard()
+                reader.character_range(element, before + original[:index], old,
+                                       original[index + 1:] + after)
         # Context revalidation checks both the exact selection and full document.
         reader.revalidate(selection, expected_context=(before, after))
         guard()

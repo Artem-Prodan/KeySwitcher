@@ -1,27 +1,27 @@
-# Editor-native adapters (experimental)
+# Editor adapters
 
-The desktop engine continues to support the manually verified Notepad UIA control. These separate, opt-in integrations use their host editor's own API, not the clipboard or simulated input. They do not synchronize settings with the desktop engine and do not yet share global shortcuts. Do not assign the same shortcut to both an adapter and the desktop engine.
+Both adapters can use the Desktop global hotkeys through authenticated one-shot routing. They edit locally without clipboard access. Their editor-local commands remain available in standalone mode; do not bind them to the Desktop global combinations. Stop disables Desktop hotkeys, not separately invoked standalone commands.
 
-## VS Code
-
-From the project directory, with VS Code installed and its `code` command available:
+## VS Code (development)
 
 ```cmd
 code --new-window --extensionDevelopmentPath="%CD%\adapters\vscode"
 ```
 
-In the Extension Development Host open a disposable TXT file, select text, and execute **KeySwitcher: English to Russian** or **KeySwitcher: Russian to English** using the Command Palette. Optionally assign editor-local shortcuts using Keyboard Shortcuts. Only a single selected range in a file or untitled text document is accepted. Edits use `TextEditor.edit`, with explicit undo stops. No Node packages are required.
+The adapter activates automatically. Start Desktop and run **KeySwitcher: Connection Status** from the Command Palette. Select text in a disposable local or untitled text file, then use the Desktop hotkey. Remote editors, multiple selections, auxiliary Monaco controls and ambiguous contexts are not supported by the global route. Local commands use Desktop delay and direction settings while connected, otherwise their standalone delay.
 
-## Chromium
+## Chromium (development)
 
 1. Open `chrome://extensions`, enable Developer mode, and choose Load unpacked. Select `adapters/chromium`.
-2. In `chrome://extensions/shortcuts`, assign two distinct shortcuts that are not registered by the desktop engine.
-3. Run `python -m http.server 8765 --bind 127.0.0.1 --directory tools` from the project directory, then open `http://127.0.0.1:8765/direct_test.html`.
-4. Select text in the ordinary input or textarea, and trigger the assigned command. Inspect the field and the extension icon tooltip. Test the read-only and password fields: they must remain unchanged.
-5. Stop the local test server with Ctrl+C. Disable or remove the unpacked extension when not testing it.
+2. Register the native bridge using [NATIVE_MESSAGING.md](../NATIVE_MESSAGING.md).
+3. Open Extension options. Use Connection status to check the running Desktop engine.
+4. For global hotkeys, grant access to selected websites or all HTTP/HTTPS websites. The all-sites grant is optional and provides broad browser permissions. Revoke a site or remove all website grants in the same options page.
+5. Select text in an eligible field and use the Desktop hotkey. The extension icon tooltip reports verification or rejection. Separate browser shortcuts are optional; they may use temporary activeTab access and operate in standalone mode.
 
-The adapter requests temporary active-tab access and scripting only. It supports ordinary text/search inputs and textarea in the main document; it does not support address bars, browser-internal pages, iframe/shadow editors, password fields, or contenteditable (including rich-text web editors). It dispatches synthetic input events; framework-controlled fields may reject or overwrite the change. Undo behavior is not guaranteed. Verify on disposable data before real use. No clipboard access, background page scanning, external requests or text logging are implemented.
+The DOM adapter supports top-frame text/search/URL inputs, textarea and compatible contenteditable. It does not edit passwords, protected/read-only fields, frames, shadow editors, browser chrome or internal new-tab pages. The native Omnibox is handled separately by Desktop. New-tab Realbox remains unsupported. Browser permissions do not bypass these constraints.
+
+See [TESTING.md](../TESTING.md) for the local test page and acceptance checks.
 
 ## Mapping maintenance
 
-After changing Python layout tables, run `python -m tools.generate_adapter_layouts` to regenerate the two local mapping files. The adapters are independent prototypes, not production release packages.
+After changing the canonical Python layouts, run `python -m tools.generate_adapter_layouts`. The Python tests verify both generated copies match the canonical tables. No Node packages are required for the adapters' current tests.

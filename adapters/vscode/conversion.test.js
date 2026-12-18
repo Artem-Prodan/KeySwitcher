@@ -74,3 +74,17 @@ test("focus change during animation prevents edit", async () => {
     await pending;
     assert.equal(f.calls(), 0);
 });
+
+test("routed edit is cancelled before first character if Desktop revokes permission", async () => {
+    const f = fixture("ghbdtn", 0, 6);
+    await convertSelection(f.vscode, "en_to_ru", 0, {isCancellationRequested:false}, async () => false);
+    assert.equal(f.value(), "ghbdtn");
+    assert.equal(f.calls(), 0);
+});
+test("routed edit stops after one verified character on guard revocation", async () => {
+    const f = fixture("ghbdtn", 0, 6);
+    let guards = 0;
+    await convertSelection(f.vscode, "en_to_ru", 0, {isCancellationRequested:false}, async () => ++guards <= 2);
+    assert.equal(f.value(), "пhbdtn");
+    assert.equal(f.calls(), 1);
+});

@@ -1,13 +1,18 @@
-# Local IPC — development stage 1
+# Local IPC protocol (version 1)
 
-The Desktop engine exposes a read-only settings snapshot while running. The VS Code adapter requests it when a user invokes a conversion or Connection Status command. Desktop settings override the local delay and enabled directions while connected. The adapter uses its existing standalone settings if the engine is unavailable. Restart the Desktop GUI after manually editing its JSON configuration; the GUI caches settings and saves them on Start.
+Desktop hosts a TCP server on an ephemeral port on `127.0.0.1`. The per-engine 256-bit random token and port are published atomically in `%LOCALAPPDATA%\KeySwitcher\ipc-v1.json`. VS Code connects directly; the Chromium Native Messaging host forwards authenticated requests without exposing the token to the extension.
 
-## Transport
+Each connection carries one bounded newline-delimited JSON request and response. The request includes `version: 1`, `token` and `op`. Requests are restricted to the following operations:
 
-A TCP server listens on an ephemeral port on 127.0.0.1 only. A per-engine-start 256-bit random token and port are published atomically in `%LOCALAPPDATA%/KeySwitcher/ipc-v1.json`. The token is not logged or committed. Clients use one bounded newline-delimited JSON request with version, token and op=settings. No document text, file paths, clipboard operations, remote editing commands or settings mutations are accepted. The service removes its own descriptor and closes its socket when the engine stops normally. A stale descriptor after abnormal termination is treated as disconnected if the server is unreachable and replaced on the next start.
+| Operation | Additional request fields | Result |
+| --- | --- | --- |
+| `settings` | None | Running state, animation delay and enabled directions |
+| `route_poll` | `family`, `client` | Idle or a single command (`id`, `direction`, `delay_ms`) |
+| `route_guard` | `family`, `client`, `id` | Allowed or cancelled |
+| `route_finish` | `family`, `client`, `id`, `result` | Finished or ignored |
 
-This is a development transport for a single local Windows user and one engine instance. It relies on inherited permissions on the user's LocalAppData directory, not on isolation from malicious software running under the same account. Do not expose the port or share the descriptor. Production installation, cross-session instance ownership, authenticated command routing, Native Messaging and unified global hotkeys are later stages. No browser or editor code changes its clipboard access. No remote editor commands are supported by this service.
+Families are `vscode` and `chromium`. Client and ticket IDs are 32 lowercase hexadecimal characters. Finish results are `verified` or `stopped`. No user text, clipboard payloads, settings writes or arbitrary execution commands are accepted.
 
-## Test
+Unclaimed tickets expire after 2 seconds. A claimed ticket is owned by one client and has a renewable 4-second lease. Focus/interrupting-input changes cancel the route; guards and editor-local checks are required before edits. An uncertain or expired route never triggers clipboard fallback. The server removes its own descriptor and closes on normal shutdown; clients treat unreachable stale descriptors as disconnected. Desktop global hotkeys stop when the engine stops, but explicitly invoked standalone adapter commands retain their existing behavior.
 
-Run `python -m pytest -q` and `node --test adapters/vscode/conversion.test.js adapters/vscode/ipc.test.js` from the repository root. Start the engine through GUI. Open the VS Code Extension Development Host and invoke `KeySwitcher: Connection Status`. Verify that it reports the configured Desktop delay. Invoke conversion commands and check that the status bar reports Desktop mode. Stop the engine, check that status becomes disconnected, and verify standalone conversion. Exit the GUI before editing `config/settings.json` and reopen to apply a new delay. Verify both direction flags and clipboard preservation. The desktop global hotkeys are not yet forwarded to VS Code; use the existing extension commands.
+This transport is intended for a single local Windows account and engine. It relies on inherited permissions on the user's LocalAppData directory and is not a security boundary against malicious software running under that same account. Do not expose the port or share the descriptor. For tests see [TESTING.md](TESTING.md).

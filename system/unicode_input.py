@@ -35,23 +35,6 @@ def normalize_line_endings(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def build_notepad_input_steps(text: str):
-    """Prepare one complete Unicode character or Enter per acknowledged step."""
-    text = normalize_line_endings(text)
-    if not text or len(text.encode("utf-16-le")) // 2 > 4096:
-        raise ValueError("Text exceeds direct input limits.")
-    steps = []
-    for char in text:
-        if char == "\n":
-            events = (INPUT * 2)()
-            for i, flags in enumerate((0, 2)):
-                events[i].type = 1
-                events[i].ki = KEYBDINPUT(0x0D, 0, flags, 0, 0)
-        else:
-            events = build_unicode_inputs(char)
-        steps.append((char, events))
-    return steps
-
 def build_unicode_inputs(text: str):
     if not text or any(unicodedata.category(c) in {'Cc', 'Cs', 'Zl', 'Zp'} for c in text):
         raise ValueError('Expected non-empty single-line text without control characters.')

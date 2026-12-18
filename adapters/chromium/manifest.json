@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KeySwitcher Field Adapter",
-  "version": "0.0.7",
+  "version": "0.0.10",
   "description": "Convert selected text in supported editable web fields without the clipboard.",
   "permissions": [
     "activeTab",
@@ -14,7 +14,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "KeySwitcher \u2014 use assigned keyboard shortcuts"
+    "default_title": "KeySwitcher \u2014 use Desktop hotkeys on granted sites"
   },
   "commands": {
     "en_to_ru": {
@@ -24,5 +24,9 @@
       "description": "Convert Russian to English"
     }
   },
-  "options_page": "options.html"
+  "options_page": "options.html",
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

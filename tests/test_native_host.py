@@ -1,7 +1,12 @@
+"""Native frames and the real bounded TCP bridge."""
 import io
 import json
 import struct
-from integrations.native_host import serve, read_settings
+from unittest.mock import patch
+
+import pytest
+
+from integrations.native_host import serve, read_settings, request_route
 from services.local_ipc import LocalIPC
 
 
@@ -16,7 +21,8 @@ def exchange(request, getter):
 
 def test_connected(tmp_path):
     path = tmp_path / 'ipc.json'
-    settings = {'animation': {'delay_ms': 80}, 'hotkeys': {'en_to_ru': {'enabled': True}, 'ru_to_en': {'enabled': False}}}
+    settings = {'animation': {'delay_ms': 80}, 'hotkeys': {
+        'en_to_ru': {'enabled': True}, 'ru_to_en': {'enabled': False}}}
     server = LocalIPC(settings, path).start()
     try:
         result = exchange({'version': 1, 'op': 'settings'}, lambda: read_settings(path))
@@ -26,24 +32,39 @@ def test_connected(tmp_path):
 
 
 def test_disconnected(tmp_path):
-    assert exchange({'version': 1, 'op': 'settings'}, lambda: read_settings(tmp_path / 'missing'))['status'] == 'disconnected'
+    assert exchange({'version': 1, 'op': 'settings'},
+                    lambda: read_settings(tmp_path / 'missing'))['status'] == 'disconnected'
 
 
-def test_invalid_request():
+@pytest.mark.parametrize('request_data', [
+    {'version': 1, 'op': 'edit'},
+    {'version': True, 'op': 'settings'},
+    {'version': 1, 'op': 'settings', 'text': 'test'},
+], ids=['unknown-op', 'bad-version', 'extra-payload'])
+def test_invalid_request(request_data):
     def fail():
         raise AssertionError('Unexpected IPC access')
-    for request in [{'version': 1, 'op': 'edit'}, {'version': True, 'op': 'settings'}, {'version': 1, 'op': 'settings', 'text': 'test'}]:
-        assert exchange(request, fail)['status'] == 'invalid-request'
+    assert exchange(request_data, fail)['status'] == 'invalid-request'
 
 
-def test_bad_frame():
-    for frame in [b'', struct.pack('<I', 4097), struct.pack('<I', 12) + b'{}']:
-        output = io.BytesIO()
-        serve(io.BytesIO(frame), output)
-        assert output.getvalue() == b''
+@pytest.mark.parametrize('frame', [b'', struct.pack('<I', 4097), struct.pack('<I', 12) + b'{}'],
+                         ids=['eof', 'oversize', 'truncated'])
+def test_bad_frame(frame):
+    output = io.BytesIO()
+    serve(io.BytesIO(frame), output)
+    assert output.getvalue() == b''
 
 
-def test_bad_descriptor(tmp_path):
+@pytest.mark.parametrize('content', [
+    '{"version":1,"port":true,"token":"bad"}',
+    '{"version":1,"port":1234,"token":"bad"}',
+    '{ invalid json }',
+    ' ' * 1025,
+], ids=['bad-port', 'bad-token', 'malformed', 'oversize'])
+def test_bad_descriptor(tmp_path, content):
     path = tmp_path / 'ipc.json'
-    path.write_text('{"version":1,"port":true,"token":"bad"}')
-    assert read_settings(path) is None
+    path.write_text(content, encoding='utf-8')
+    with patch('integrations.native_host.socket.create_connection') as connect:
+        assert read_settings(path) is None
+        assert request_route({'version': 1, 'op': 'route_poll', 'client': 'a' * 32}, path) is None
+    connect.assert_not_called()

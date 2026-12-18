@@ -13,6 +13,8 @@ from services.conversion import (
 
 from services.logging_setup import setup_logging
 from services.local_ipc import LocalIPC
+from services.conversion_router import ConversionRouter
+from system.foreground_route import route_snapshot, window_family, focus_session, worker_focus_session, browser_omnibox_identity
 
 from system.hotkey import (
     MODIFIER_KEYS,
@@ -20,11 +22,13 @@ from system.hotkey import (
     unregister_hotkey,
     wait_for_hotkey,
     poll_hotkey,
+    discard_pending_hotkeys,
     parse_modifiers,
     parse_key,
 )
 
 from system.keyboard_control import wait_for_keys_release
+from system.input_activity import activity_session
 from system.clipboard import clipboard_owner_window
 
 
@@ -61,17 +65,18 @@ ERROR_STATUSES = {
 
 def main(stop_event=None):
     try:
-        with clipboard_owner_window():
-            return run_engine(stop_event)
+        with clipboard_owner_window(), focus_session(), activity_session() as activity:
+            return run_engine(stop_event, activity)
     except Exception as error:
         logger = setup_logging(file_enabled=False)
         logger.error("Engine initialization or cleanup failed: %s", type(error).__name__)
         return 1
 
 
-def run_engine(stop_event=None):
+def run_engine(stop_event=None, activity=None):
     registered_hotkeys = []
     ipc = None
+    router = None
 
     logger = setup_logging(file_enabled=False)
 
@@ -85,6 +90,11 @@ def run_engine(stop_event=None):
             max_bytes=logging_settings["max_bytes"],
             backup_count=logging_settings["backup_count"],
         )
+
+        if activity is not None and activity.token() is not None:
+            logger.info("Input activity monitor started; pointer movement is not an interruption.")
+        else:
+            logger.warning("Input activity monitor unavailable; using conservative input timestamp guard.")
 
         hotkeys = settings["hotkeys"]
         timing = settings["timing"]
@@ -122,7 +132,10 @@ def run_engine(stop_event=None):
             )
 
         try:
-            ipc = LocalIPC(settings).start()
+            router = ConversionRouter(route_snapshot,
+                {direction: hotkeys[direction]["enabled"] for direction in CONVERSION_DIRECTIONS},
+                settings["animation"]["delay_ms"])
+            ipc = LocalIPC(settings, router=router, worker_context=worker_focus_session).start()
             logger.info("Local adapter IPC started.")
         except (OSError, KeyError, RuntimeError) as error:
             logger.warning("Local adapter IPC unavailable: %s", type(error).__name__)
@@ -186,17 +199,45 @@ def run_engine(stop_event=None):
             if stop_event is not None and stop_event.is_set():
                 break
 
+            # A recognized adapter target never falls back to keyboard or clipboard input.
+            if router is not None and router.busy():
+                logger.info("Adapter route busy; hotkey ignored.")
+                continue
+            if win32gui.GetForegroundWindow() != target_window:
+                logger.warning("Foreground changed; hotkey cancelled.")
+                continue
+            try:
+                family = window_family(target_window)
+            except OSError:
+                logger.warning("Foreground process could not be verified; hotkey cancelled.")
+                continue
+            omnibox = browser_omnibox_identity(target_window) if family == 'chromium' else None
+            if family is not None and omnibox is None:
+                if ipc is None or router is None:
+                    logger.warning("Adapter route unavailable (%s).", family)
+                    continue
+                snapshot = route_snapshot(family, verify_pane=True)
+                if not snapshot or snapshot[0] != target_window:
+                    logger.warning("Adapter route focus unverified (%s).", family)
+                    continue
+                if not router.publish(family, action, snapshot):
+                    logger.warning("Adapter route rejected (%s).", family)
+                continue
+
             source, target = CONVERSION_DIRECTIONS[action]
 
             logger.debug("Conversion direction: %s", action)
+            if omnibox is not None:
+                logger.info("Native browser address-field route (experimental).")
             result = convert_selection(
                 source,
                 target,
                 copy_timeout=timing["copy_timeout"],
                 paste_delay=timing["paste_delay"],
                 expected_window=target_window,
-                allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"],
-                animation_delay_ms=settings["animation"]["delay_ms"]
+                allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"] if omnibox is None else False,
+                animation_delay_ms=settings["animation"]["delay_ms"],
+                omnibox_identity=omnibox
             )
 
             if result.status in INFORMATIONAL_STATUSES:
@@ -206,6 +247,9 @@ def run_engine(stop_event=None):
             else:
                 log = logger.warning
             log("%s: %s (direction: %s)", result.status.value, result.message, action)
+            if discard_pending_hotkeys():
+                logger.info("Exit hotkey received during conversion.")
+                break
 
     except KeyboardInterrupt:
         logger.info("Application interrupted.")

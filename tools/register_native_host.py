@@ -60,7 +60,7 @@ def main():
     except UnicodeEncodeError:
         parser.error('Development launcher requires ASCII project and Python paths.')
     launcher.write_bytes(command)
-    manifest.write_text(json.dumps({'name': HOST, 'description': 'KeySwitcher read-only settings bridge',
+    manifest.write_text(json.dumps({'name': HOST, 'description': 'KeySwitcher local settings and routing bridge',
         'path': str(launcher), 'type': 'stdio',
         'allowed_origins': ['chrome-extension://' + i + '/' for i in sorted(set(args.extension_id))]}, indent=2), encoding='utf-8')
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_name) as key:

@@ -6,7 +6,7 @@ function convertText(text, direction) {
     const map = layouts[direction];
     return Array.from(text, char => Object.hasOwn(map, char) ? map[char] : char).join("");
 }
-async function convertSelection(vscode, direction, delay = 25, token = {isCancellationRequested: false}) {
+async function convertSelection(vscode, direction, delay = 25, token = {isCancellationRequested: false}, routeGuard = null) {
     if (!Number.isInteger(delay) || delay < 0 || delay > 150) throw new Error("Invalid animation delay");
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.isClosed || !["file", "untitled"].includes(editor.document.uri.scheme)) return "No eligible editor.";
@@ -23,13 +23,13 @@ async function convertSelection(vscode, direction, delay = 25, token = {isCancel
     const stopped = () => `Stopped after ${completed} verified characters; inspect the document.`;
     if (!valid()) return stopped();
     for (const i of steps) {
-        if (!valid()) return stopped();
+        if (!valid() || (routeGuard && !await routeGuard()) || !valid()) return stopped();
         const start = doc.positionAt(base+i), end = doc.positionAt(base+i+1);
         selection = new vscode.Selection(start, end);
         editor.selection = selection;
         editor.revealRange(selection);
         await pause(delay);
-        if (!valid() || doc.getText(selection) !== original[i]) return stopped();
+        if (!valid() || (routeGuard && !await routeGuard()) || !valid() || doc.getText(selection) !== original[i]) return stopped();
         const applied = await editor.edit(builder => builder.replace(selection, converted[i]), {undoStopBefore: true, undoStopAfter: true});
         if (!applied) return stopped();
         expected = expected.slice(0,base+i) + converted[i] + expected.slice(base+i+1);
@@ -42,6 +42,7 @@ async function convertSelection(vscode, direction, delay = 25, token = {isCancel
         selection = actual;
         if (!valid()) return stopped();
     }
+    if (!valid() || (routeGuard && !await routeGuard()) || !valid()) return stopped();
     editor.selection = originalSelection;
     return "Selection converted and verified.";
 }

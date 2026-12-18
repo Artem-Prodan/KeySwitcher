@@ -406,3 +406,38 @@ def test_direct_performance_log_contains_only_metrics(reader):
     assert args[1:4] == ('input_verified', 6, 6)
     assert 'ghbdtn' not in str(args) and 'привет' not in str(args)
     assert all(isinstance(value, float) and value >= 0 for value in args[4:])
+
+
+def test_omnibox_requires_verified_identity(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'OmniboxViewViews'
+    element.CurrentControlType = 50004
+    element.GetRuntimeId = lambda: [1, 2]
+    assert try_direct_conversion('en', 'ru', 100).status == 'direct_unavailable'
+    send.assert_not_called()
+    with pytest.raises(UnsafeSelection):
+        try_direct_conversion('en', 'ru', 100, omnibox_identity=(9, 9))
+    send.assert_not_called()
+    assert try_direct_conversion('en', 'ru', 100, omnibox_identity=(1, 2)).status == 'input_verified'
+    assert send.call_count == 6
+    assert obj.character_range.call_count == 12  # all preflight ranges plus live ranges
+
+
+def test_omnibox_unverified_range_aborts_before_any_write(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'OmniboxViewViews'
+    element.CurrentControlType = 50004
+    element.GetRuntimeId = lambda: [1, 2]
+    obj.character_range.side_effect = UnsafeSelection('Unverified range.')
+    with pytest.raises(UnsafeSelection):
+        try_direct_conversion('en', 'ru', 100, omnibox_identity=(1, 2))
+    send.assert_not_called()
+
+
+def test_omnibox_no_fallback_even_if_configured():
+    with patch('services.conversion.win32gui.GetForegroundWindow', return_value=100), \
+         patch('services.conversion.try_direct_conversion', return_value=DirectOutcome('fallback', 'Unavailable.')), \
+         patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', allow_clipboard_fallback=True, omnibox_identity=(1, 2))
+        assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+        clipboard.assert_not_called()

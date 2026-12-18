@@ -1,4 +1,4 @@
-"""Read-only Chromium Native Messaging bridge to the existing desktop IPC."""
+"""Chromium Native Messaging bridge: settings and authenticated routing metadata only."""
 import json
 import os
 import re
@@ -11,7 +11,8 @@ HOST_NAME = 'com.keyswitcher.desktop'
 MAX_FRAME = 4096
 
 
-def read_settings(path=None):
+def _exchange(fields, path=None):
+    """Use the shared bounded loopback transport for settings and route requests."""
     try:
         path = Path(path) if path is not None else Path(os.environ['LOCALAPPDATA']) / 'KeySwitcher' / 'ipc-v1.json'
         with path.open('rb') as file:
@@ -24,13 +25,21 @@ def read_settings(path=None):
                 type(port) is not int or not 1 <= port <= 65535 or
                 not isinstance(token, str) or not re.fullmatch('[a-f0-9]{64}', token)):
             return None
+        payload = {**fields, 'token': token}
         with socket.create_connection(('127.0.0.1', port), timeout=1) as sock:
-            sock.sendall(json.dumps({'version': 1, 'token': token, 'op': 'settings'}).encode() + b'\n')
+            sock.sendall(json.dumps(payload, separators=(',', ':')).encode() + b'\n')
             with sock.makefile('rb') as file:
                 line = file.readline(1025)
         if len(line) > 1024 or not line.endswith(b'\n'):
             return None
-        value = json.loads(line)
+        return json.loads(line)
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        return None
+
+
+def read_settings(path=None):
+    value = _exchange({'version': 1, 'op': 'settings'}, path)
+    try:
         delay = value['animation']['delay_ms']
         enabled = value['enabled']
         if (type(value['version']) is not int or value['version'] != 1 or value['running'] is not True or
@@ -39,8 +48,54 @@ def read_settings(path=None):
             return None
         return {'version': 1, 'running': True, 'animation': {'delay_ms': delay},
                 'enabled': {d: enabled[d] for d in ('en_to_ru', 'ru_to_en')}}
-    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+    except (TypeError, KeyError):
         return None
+
+
+def _route_id(value):
+    return isinstance(value, str) and re.fullmatch('[a-f0-9]{32}', value) is not None
+
+
+def valid_route_request(request):
+    if not isinstance(request, dict) or type(request.get('version')) is not int or request['version'] != 1:
+        return False
+    op = request.get('op')
+    if op not in ('route_poll', 'route_guard', 'route_finish') or not _route_id(request.get('client')):
+        return False
+    fields = {'version', 'op', 'client'}
+    if op != 'route_poll':
+        fields.add('id')
+        if not _route_id(request.get('id')):
+            return False
+    if op == 'route_finish':
+        fields.add('result')
+        if request.get('result') not in ('verified', 'stopped'):
+            return False
+    return set(request) == fields
+
+
+def valid_route_reply(request, value):
+    if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != 1:
+        return False
+    status = value.get('status')
+    op = request['op']
+    if op == 'route_poll' and status == 'command':
+        command = value.get('command')
+        return (set(value) == {'version', 'status', 'command'} and isinstance(command, dict)
+                and set(command) == {'id', 'direction', 'delay_ms'} and _route_id(command['id'])
+                and command['direction'] in ('en_to_ru', 'ru_to_en')
+                and type(command['delay_ms']) is int and 0 <= command['delay_ms'] <= 150)
+    statuses = {'route_poll': ('idle',), 'route_guard': ('allowed', 'cancelled'),
+                'route_finish': ('finished', 'ignored')}
+    return set(value) == {'version', 'status'} and status in statuses[op]
+
+
+def request_route(request, path=None):
+    """Forward only allowlisted operations; the browser never receives the IPC token."""
+    if not valid_route_request(request):
+        return None
+    value = _exchange({**request, 'family': 'chromium'}, path)
+    return value if valid_route_reply(request, value) else None
 
 
 def read_exact(stream, size):
@@ -53,24 +108,27 @@ def read_exact(stream, size):
     return bytes(data)
 
 
-def serve(source, destination, getter=read_settings):
-    # One request per invocation (runtime.sendNativeMessage).
+def serve(source, destination, getter=read_settings, route_getter=request_route):
+    """Read one bounded native frame. Return False at EOF or invalid framing."""
     try:
         size = struct.unpack('<I', read_exact(source, 4))[0]
         if not 0 < size <= MAX_FRAME:
-            return
+            return False
         request = json.loads(read_exact(source, size))
-        if (not isinstance(request, dict) or set(request) != {'version', 'op'} or
-                type(request['version']) is not int or request['version'] != 1 or request['op'] != 'settings'):
-            reply = {'version': 1, 'status': 'invalid-request'}
-        else:
+        if (isinstance(request, dict) and set(request) == {'version', 'op'} and
+                type(request['version']) is int and request['version'] == 1 and request['op'] == 'settings'):
             settings = getter()
             reply = {'version': 1, 'status': 'connected', 'settings': settings} if settings else {'version': 1, 'status': 'disconnected'}
+        elif valid_route_request(request):
+            reply = route_getter(request) or {'version': 1, 'status': 'unavailable'}
+        else:
+            reply = {'version': 1, 'status': 'invalid-request'}
         body = json.dumps(reply, separators=(',', ':')).encode('utf-8')
         destination.write(struct.pack('<I', len(body)) + body)
         destination.flush()
+        return True
     except (EOFError, OSError, ValueError, UnicodeError, RecursionError):
-        return
+        return False
 
 
 if __name__ == '__main__':
@@ -78,4 +136,5 @@ if __name__ == '__main__':
         import msvcrt
         msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
         msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
-    serve(sys.stdin.buffer, sys.stdout.buffer)
+    while serve(sys.stdin.buffer, sys.stdout.buffer):
+        pass

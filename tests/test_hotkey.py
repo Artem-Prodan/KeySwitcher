@@ -115,3 +115,10 @@ def test_unregister_hotkey_failure():
     ):
         with pytest.raises(OSError):
             unregister_hotkey(1)
+
+def test_hotkey_age_and_wraparound():
+    from system.hotkey import fresh_hotkey
+    assert fresh_hotkey(100, 450)
+    assert not fresh_hotkey(100, 451)
+    assert fresh_hotkey(0xFFFFFFFE, 1)
+    assert not fresh_hotkey(1000, 900)

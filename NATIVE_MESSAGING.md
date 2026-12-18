@@ -1,19 +1,25 @@
-# Chromium Native Messaging (development stage)
+# Chromium Native Messaging (development)
 
-The extension requests only the existing read-only IPC settings. The native host reads the desktop endpoint locally, authenticates to loopback TCP and returns validated settings without exposing the token or any document data. If unavailable, the extension retains its standalone mode. This is not global hotkey routing.
+The browser starts a local bridge, which reads the Desktop endpoint and forwards only validated settings and routing requests over loopback. Native frames use a four-byte little-endian length and UTF-8 JSON. No user text or IPC token is returned to the browser. The global route uses a persistent native port; the settings request can use a separate short-lived connection.
 
-## Windows setup
+## Windows registration
 
-1. Apply the patch from the repository root. Reload the existing unpacked extension, version 0.0.7, and approve the new nativeMessaging permission if prompted.
-2. Copy its 32-character ID from chrome://extensions (Developer mode).
-3. In the activated project virtual environment run `python -m tools.register_native_host --browser chrome --extension-id YOUR_ID` (replace YOUR_ID). For Edge use `--browser edge` and its own ID. Multiple IDs for the same browser can be supplied with repeated `--extension-id` flags; registration replaces the allowlist for that browser.
-4. Open Extension options and click Connection status. Start the Desktop engine and check again.
-5. To undo registration run `python -m tools.register_native_host --browser chrome --unregister`. This removes the registry entry, not the generated files. The development launcher points to the current Python and project paths; re-register if they move. It requires ASCII paths and rejects shell expansion characters. No admin required under normal user policy. The final installer should register a packaged executable rather than the development CMD launcher.
+1. Load or reload `adapters/chromium` as an unpacked extension, and approve `nativeMessaging` if prompted.
+2. Copy its 32-character ID from `chrome://extensions` (Developer mode).
+3. In the activated project virtual environment run:
 
-## Tests
+```cmd
+python -m tools.register_native_host --browser chrome --extension-id YOUR_ID
+```
 
-`python -m pytest -q`
+Replace `YOUR_ID` with the actual extension ID. Use `--browser edge` or `--browser chromium` for those registry locations and their own extension IDs. Repeated `--extension-id` flags allow multiple IDs; registration replaces the allowlist for that browser. Normal per-user registration does not require admin access.
 
-`node --test adapters/vscode/conversion.test.js adapters/vscode/ipc.test.js adapters/chromium/native-settings.test.mjs`
+4. Start Desktop and check Connection status in Extension options. Grant website access as described in [adapters/README.md](adapters/README.md).
 
-Browser DOM regression tests remain separate: `python tools/test_contenteditable.py` (requires Playwright and its Chromium installation). The adapter still uses browser-local shortcuts scoped to Chrome and activeTab. No new site access permissions are added.
+To unregister:
+
+```cmd
+python -m tools.register_native_host --browser chrome --unregister
+```
+
+This removes the matching registry entry, not the generated files. The development launcher points to the current Python and project paths; re-register if they move. It requires ASCII paths and rejects shell expansion characters. A release installer should register a packaged executable rather than the development CMD launcher. Registration on other Chromium-based browsers is not provided by the current script.

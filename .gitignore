@@ -19,3 +19,9 @@ config/settings.backup.json
 # Build output
 build/
 dist/
+
+# Optional browser test artifacts
+playwright-report/
+test-results/
+.coverage
+htmlcov/

@@ -1,7 +1,4 @@
-"""Read-only, versioned loopback IPC for local editor adapters.
-
-No document data or editing commands are accepted by this service.
-"""
+"""Authenticated loopback settings and one-shot adapter routing. No text payloads."""
 import hmac
 import json
 import os
@@ -11,6 +8,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from contextlib import nullcontext
+from services.conversion_router import valid_route_request
 
 
 PROTOCOL = 1
@@ -39,22 +38,36 @@ class _Handler(socketserver.BaseRequestHandler):
             if trailing:
                 return
             request = json.loads(line.decode("utf-8"))
-            if not isinstance(request, dict) or set(request) != {"version", "token", "op"}:
+            if not isinstance(request, dict) or not {"version", "token", "op"} <= set(request):
                 return
             token = request["token"]
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.token):
                 return
-            if type(request["version"]) is not int or request["version"] != PROTOCOL or request["op"] != "settings":
+            if type(request["version"]) is not int or request["version"] != PROTOCOL:
+                return
+            if request["op"] == "settings" and set(request) == {"version", "token", "op"}:
+                payload = self.server.payload
+            elif self.server.router is not None and valid_route_request(request, authenticated=True):
+                payload = self.server.router.handle(request)
+            else:
                 return
             self.request.settimeout(0.5)
-            self.request.sendall((json.dumps(self.server.payload, separators=(",", ":")) + "\n").encode("utf-8"))
+            self.request.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8"))
         except (OSError, ValueError, UnicodeError, RecursionError):
             # Never log request bodies, tokens, or arbitrary local client data.
             return
 
 
+class _Server(socketserver.TCPServer):
+    def service_actions(self):
+        if self.router is not None:
+            self.router.busy()  # Expire unused tickets even if no adapter is connected.
+
+
 class LocalIPC:
-    def __init__(self, settings, path=None):
+    def __init__(self, settings, path=None, router=None, worker_context=nullcontext):
+        self.router = router
+        self.worker_context = worker_context
         self.path = Path(path) if path is not None else endpoint_path()
         self.payload = {
             "version": PROTOCOL,
@@ -70,9 +83,10 @@ class LocalIPC:
     def start(self):
         if self.server is not None:
             raise RuntimeError("IPC already started.")
-        server = socketserver.TCPServer(("127.0.0.1", 0), _Handler)
+        server = _Server(("127.0.0.1", 0), _Handler)
         server.token = secrets.token_hex(32)
         server.payload = self.payload
+        server.router = self.router
         self.descriptor = {"version": PROTOCOL, "port": server.server_address[1], "token": server.token}
         temporary = None
         try:
@@ -83,8 +97,10 @@ class LocalIPC:
                 json.dump(self.descriptor, file)
             os.replace(temporary, self.path)
             self.server = server
-            self.thread = threading.Thread(target=server.serve_forever,
-                                           kwargs={"poll_interval": 0.1}, daemon=True)
+            def worker():
+                with self.worker_context():
+                    server.serve_forever(poll_interval=0.1)
+            self.thread = threading.Thread(target=worker, daemon=True)
             self.thread.start()
         except BaseException:
             server.server_close()
@@ -107,6 +123,8 @@ class LocalIPC:
     def close(self):
         if self.server is None:
             return
+        if self.router is not None:
+            self.router.close()
         self._remove_descriptor()
         self.server.shutdown()
         self.server.server_close()

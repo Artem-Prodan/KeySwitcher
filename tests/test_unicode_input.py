@@ -24,21 +24,9 @@ def test_reject_unsafe_text(text):
         build_unicode_inputs(text)
 
 
-def test_notepad_input_preserves_blank_lines_and_surrogates():
-    from system.unicode_input import build_notepad_input_steps
-    steps = build_notepad_input_steps('A\r\n\r\n😊')
-    assert [char for char, _ in steps] == ['A', '\n', '\n', '😊']
-    assert [len(events) for _, events in steps] == [2, 2, 2, 4]
-    for _, events in steps[1:3]:
-        assert events[0].ki.wVk == events[1].ki.wVk == 0x0D
-        assert events[0].ki.dwFlags == 0
-        assert events[1].ki.dwFlags == 2
-
-
-def test_notepad_input_rejects_tab():
-    from system.unicode_input import build_notepad_input_steps
-    with pytest.raises(ValueError):
-        build_notepad_input_steps('a\tb')
+def test_normalize_line_endings_preserves_blank_lines_and_emoji():
+    from system.unicode_input import normalize_line_endings
+    assert normalize_line_endings('A\r\n\r\n😊\rB') == 'A\n\n😊\nB'
 
 
 @pytest.mark.parametrize('key', [0x43, 0x56])

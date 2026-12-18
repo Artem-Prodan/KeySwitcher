@@ -2,7 +2,7 @@
   "name": "keyswitcher-editor",
   "displayName": "KeySwitcher Editor Adapter",
   "description": "Convert a single selected text range without using the clipboard.",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "publisher": "keyswitcher-local",
   "engines": {
     "vscode": "^1.85.0"
@@ -12,6 +12,7 @@
   ],
   "main": "./extension.js",
   "activationEvents": [
+    "onStartupFinished",
     "onCommand:keyswitcher.enToRu",
     "onCommand:keyswitcher.ruToEn",
     "onCommand:keyswitcher.connectionStatus"

@@ -16,7 +16,7 @@ function validSettings(value) {
         Number.isInteger(value.animation?.delay_ms) && value.animation.delay_ms >= 0 && value.animation.delay_ms <= 150 &&
         typeof value.enabled?.en_to_ru === "boolean" && typeof value.enabled?.ru_to_en === "boolean";
 }
-function requestSettings(descriptor, timeout = 1000) {
+function request(descriptor, fields, validate, timeout = 1000) {
     if (!validDescriptor(descriptor)) return Promise.resolve(null);
     return new Promise(resolve => {
         let done = false, chunks = Buffer.alloc(0);
@@ -29,7 +29,7 @@ function requestSettings(descriptor, timeout = 1000) {
             socket.destroy();
             resolve(value);
         }
-        socket.on("connect", () => socket.write(JSON.stringify({version: VERSION, token: descriptor.token, op: "settings"}) + "\n"));
+        socket.on("connect", () => socket.write(JSON.stringify({version: VERSION, token: descriptor.token, ...fields}) + "\n"));
         socket.on("data", chunk => {
             if (done) return;
             if (chunks.length + chunk.length > 1024) return finish(null);
@@ -39,13 +39,16 @@ function requestSettings(descriptor, timeout = 1000) {
             if (end !== chunks.length - 1) return finish(null);
             try {
                 const value = JSON.parse(chunks.subarray(0, end).toString("utf8"));
-                finish(validSettings(value) ? value : null);
+                finish(validate(value) ? value : null);
             } catch (_) { finish(null); }
         });
         socket.on("error", () => finish(null));
         socket.on("end", () => finish(null));
         socket.on("close", () => finish(null));
     });
+}
+function requestSettings(descriptor, timeout = 1000) {
+    return request(descriptor, {op: "settings"}, validSettings, timeout);
 }
 async function readDesktopSettings(file = defaultEndpoint()) {
     if (!file) return null;
@@ -55,4 +58,31 @@ async function readDesktopSettings(file = defaultEndpoint()) {
         return await requestSettings(JSON.parse(data));
     } catch (_) { return null; }
 }
-module.exports = {readDesktopSettings, requestSettings};
+const validId = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+function validRouteResponse(value, op) {
+    if (!value || value.version !== 1) return false;
+    if (op === "route_poll" && value.status === "command") {
+        const c = value.command;
+        return c && validId(c.id) && ["en_to_ru", "ru_to_en"].includes(c.direction) &&
+            Number.isInteger(c.delay_ms) && c.delay_ms >= 0 && c.delay_ms <= 150;
+    }
+    return ({route_poll: ["idle"], route_guard: ["allowed", "cancelled"], route_finish: ["finished", "ignored"]}[op] || []).includes(value.status);
+}
+async function routeRequest(op, client, id, result, file = defaultEndpoint()) {
+    if (!file || !validId(client) || !["route_poll", "route_guard", "route_finish"].includes(op)) return null;
+    const fields = {op, family: "vscode", client};
+    if (op !== "route_poll") {
+        if (!validId(id)) return null;
+        fields.id = id;
+    }
+    if (op === "route_finish") {
+        if (!["verified", "stopped"].includes(result)) return null;
+        fields.result = result;
+    }
+    try {
+        const data = await fs.readFile(file, "utf8");
+        if (data.length > 1024) return null;
+        return await request(JSON.parse(data), fields, value => validRouteResponse(value, op));
+    } catch (_) { return null; }
+}
+module.exports = {readDesktopSettings, requestSettings, routeRequest, validRouteResponse};

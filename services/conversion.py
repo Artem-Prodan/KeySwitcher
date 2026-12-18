@@ -1,4 +1,4 @@
-# Coordinates clipboard-based keyboard layout conversion.
+# Coordinates verified direct conversion and the optional legacy clipboard path.
 import time
 from enum import Enum
 from dataclasses import dataclass
@@ -252,6 +252,7 @@ def convert_selection(
     direct_enabled: bool = True,
     allow_clipboard_fallback: bool = False,
     animation_delay_ms: int = 0,
+    omnibox_identity=None,
 ) -> ConversionResult:
 
     if not _operation_lock.acquire(blocking=False):
@@ -262,6 +263,10 @@ def convert_selection(
 
     try:
         guard = None
+        if omnibox_identity is not None:
+            # Never use the clipboard for the native browser toolbar.
+            direct_enabled = True
+            allow_clipboard_fallback = False
         if direct_enabled:
             try:
                 convert_text("", source_layout, target_layout)
@@ -273,7 +278,10 @@ def convert_selection(
             if expected_window is not None and window != expected_window:
                 return ConversionResult(ConversionStatus.WINDOW_CHANGED, "Active window changed.")
             expected_window = window
-            outcome = try_direct_conversion(source_layout, target_layout, window, delay_ms=animation_delay_ms)
+            direct_options = {'delay_ms': animation_delay_ms}
+            if omnibox_identity is not None:
+                direct_options['omnibox_identity'] = omnibox_identity
+            outcome = try_direct_conversion(source_layout, target_layout, window, **direct_options)
             if outcome.status != "fallback":
                 return ConversionResult(ConversionStatus(outcome.status), outcome.message)
             if not allow_clipboard_fallback:

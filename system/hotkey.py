@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 
 import win32con
+import win32api
 
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -34,6 +35,11 @@ user32.GetMessageW.restype = wintypes.BOOL
 
 # Prevents repeated hotkey events while holding a key.
 MOD_NOREPEAT = 0x4000
+MAX_HOTKEY_AGE_MS = 350
+
+def fresh_hotkey(message_time, tick):
+    """GetTickCount/MSG.time are 32-bit millisecond counters; handle wraparound."""
+    return ((int(tick) - int(message_time)) & 0xFFFFFFFF) <= MAX_HOTKEY_AGE_MS
 
 
 # Maps configuration modifiers to Windows modifier flags.
@@ -97,7 +103,7 @@ def wait_for_hotkey() -> int | None:
         if result == 0:
             return None
 
-        if message.message == win32con.WM_HOTKEY:
+        if message.message == win32con.WM_HOTKEY and fresh_hotkey(message.time, win32api.GetTickCount()):
             return int(message.wParam)
 
 
@@ -123,7 +129,18 @@ user32.PeekMessageW.restype = wintypes.BOOL
 
 def poll_hotkey():
     message = wintypes.MSG()
-    if user32.PeekMessageW(ctypes.byref(message), None,
-                           win32con.WM_HOTKEY, win32con.WM_HOTKEY, 1):
-        return int(message.wParam)
+    while user32.PeekMessageW(ctypes.byref(message), None,
+                              win32con.WM_HOTKEY, win32con.WM_HOTKEY, 1):
+        if fresh_hotkey(message.time, win32api.GetTickCount()):
+            return int(message.wParam)
     return None
+
+
+def discard_pending_hotkeys(exit_id=3):
+    """Do not replay conversion chords accumulated during a blocking direct edit."""
+    message = wintypes.MSG()
+    exiting = False
+    while user32.PeekMessageW(ctypes.byref(message), None,
+                              win32con.WM_HOTKEY, win32con.WM_HOTKEY, 1):
+        exiting |= int(message.wParam) == exit_id
+    return exiting

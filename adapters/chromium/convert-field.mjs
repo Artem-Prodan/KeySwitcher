@@ -1,5 +1,13 @@
 // This function is serialized into the active page. Keep it self-contained.
-export async function convertActiveField(map, delay = 25) {
+export async function convertActiveField(map, delay = 25, routeId = null) {
+    // Route checks contain only a one-use ID; no field data leaves the page.
+    const routeValid = async () => {
+        if (routeId === null) return true;
+        try {
+            const reply = await chrome.runtime.sendMessage({type: "keyswitcher-route-guard", id: routeId});
+            return reply?.allowed === true;
+        } catch (_) { return false; }
+    };
     const field = document.activeElement;
     async function convertActiveEditable(map, delay = 25) {
         const host = document.activeElement;
@@ -137,12 +145,12 @@ export async function convertActiveField(map, delay = 25) {
         };
         try {
             for (const [i,replacement] of changes) {
-                if (!valid()) return 'changed';
+                if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return 'changed';
                 const r=rangeAt(i);
                 if (!r || r.toString()!==expected[i]) return 'changed';
                 const s=document.getSelection(); s.removeAllRanges(); s.addRange(r); a=i;b=i+1;
                 await new Promise(resolve=>setTimeout(resolve,delay));
-                if (!valid()) return 'changed';
+                if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return 'changed';
                 structure = snapshot(i, replacement);
             // Native browser editing, not innerHTML or clipboard manipulation.
                 editing=true;
@@ -172,7 +180,7 @@ export async function convertActiveField(map, delay = 25) {
     const eligible = () => {
         if (!document.hasFocus() || !field || !field.isConnected || document.activeElement !== field) return false;
         if (!(field instanceof HTMLTextAreaElement) &&
-            !(field instanceof HTMLInputElement && ["text", "search"].includes(field.type))) return false;
+            !(field instanceof HTMLInputElement && ["text", "search", "url"].includes(field.type))) return false;
         if (field.readOnly || field.disabled || field.matches(":disabled") ||
             field.closest('[aria-readonly="true"], [aria-disabled="true"], [inert]')) return false;
         const sensitive = /(?:password|one-time-code|cc-|webauthn|secret|token|otp|pin-code)/i;
@@ -202,11 +210,11 @@ export async function convertActiveField(map, delay = 25) {
     try {
         for (let i = 0; i < original.length; i++) {
             if (original[i] === converted[i]) continue;
-            if (!valid()) return "changed";
+            if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return "changed";
             a = start+i; b = a+1;
             field.setSelectionRange(a,b);
             await new Promise(resolve => setTimeout(resolve, delay));
-            if (!valid()) return "changed";
+            if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return "changed";
             if (!field.dispatchEvent(new InputEvent("beforeinput", {
                 inputType: "insertReplacementText", data: converted[i], bubbles: true, cancelable: true, composed: true,
             }))) return "cancelled";
@@ -219,6 +227,7 @@ export async function convertActiveField(map, delay = 25) {
             await new Promise(resolve => setTimeout(resolve, 0));
             if (!valid()) return "unverified";
         }
+        if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return "changed";
         field.setSelectionRange(start,end);
         return eligible() && field.value === expected ? "verified-dom" : "unverified";
     } finally {
