@@ -535,3 +535,86 @@ def test_discord_is_disabled_before_read_or_write(reader, allow_fallback):
     obj.select_character.assert_not_called()
     send.assert_not_called()
     clipboard.assert_not_called()
+
+
+def test_native_edit_route_uses_native_messages_not_uia_textpattern(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'Edit'
+    with patch('services.direct_conversion.NativeEdit') as native, \
+         patch('services.direct_conversion.convert_native_edit', return_value=('input_verified', 'Verified.')) as run:
+        result = try_direct_conversion('en', 'ru', 100, delay_ms=50)
+        assert result.status == 'input_verified'
+        run.assert_called_once_with(native.return_value, 'en', 'ru', 50)
+    obj.read.assert_not_called()
+    send.assert_not_called()
+
+
+def test_unverified_native_edit_never_falls_back(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'Edit'
+    with patch('services.direct_conversion.NativeEdit', side_effect=RuntimeError):
+        outcome = try_direct_conversion('en', 'ru', 100)
+    assert outcome.status == 'direct_unavailable'
+    assert outcome.fallback_guard is None
+    obj.read.assert_not_called()
+    send.assert_not_called()
+
+
+def test_native_eligibility_diagnostic_never_falls_back(reader, caplog):
+    from system.win32_edit import EditEligibilityError
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'Edit'
+    with patch('services.direct_conversion.NativeEdit',
+               side_effect=EditEligibilityError('keyboard-hwnd-mismatch')), \
+         patch('services.conversion.perform_conversion') as clipboard:
+        outcome = convert_selection('en', 'ru', allow_clipboard_fallback=True)
+    assert outcome.status == ConversionStatus.DIRECT_UNAVAILABLE
+    assert 'reason=keyboard-hwnd-mismatch' in caplog.text
+    obj.read.assert_not_called()
+    clipboard.assert_not_called()
+    send.assert_not_called()
+
+
+def test_explorer_rename_uses_verified_native_edit_route(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'UIRenameTextElement'
+    element.CurrentControlType = 50004
+    with patch('services.direct_conversion.window_executable', return_value='explorer.exe'), \
+         patch('services.direct_conversion.NativeEdit') as native, \
+         patch('services.direct_conversion.convert_native_edit', return_value=('input_verified', 'Verified.')) as run:
+        result = try_direct_conversion('en', 'ru', 100, delay_ms=50)
+        assert result.status == 'input_verified'
+        run.assert_called_once_with(native.return_value, 'en', 'ru', 50)
+    obj.read.assert_not_called()
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize('executable, control_type', [('other.exe', 50004), ('explorer.exe', 50003)])
+def test_explorer_rename_rejects_unverified_identity(reader, executable, control_type):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'UIRenameTextElement'
+    element.CurrentControlType = control_type
+    with patch('services.direct_conversion.window_executable', return_value=executable), \
+         patch('services.direct_conversion.NativeEdit') as native:
+        result = try_direct_conversion('en', 'ru', 100)
+    assert result.status == 'direct_unavailable'
+    assert result.fallback_guard is None
+    native.assert_not_called()
+    obj.read.assert_not_called()
+    send.assert_not_called()
+
+
+def test_explorer_rename_rejects_non_edit_native_class(reader):
+    from system.win32_edit import EditEligibilityError
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'UIRenameTextElement'
+    element.CurrentControlType = 50004
+    with patch('services.direct_conversion.window_executable', return_value='explorer.exe'), \
+         patch('services.direct_conversion.NativeEdit', side_effect=EditEligibilityError('native-class-mismatch')), \
+         patch('services.direct_conversion.convert_native_edit') as run:
+        result = try_direct_conversion('en', 'ru', 100)
+    assert result.status == 'direct_unavailable'
+    assert result.fallback_guard is None
+    run.assert_not_called()
+    obj.read.assert_not_called()
+    send.assert_not_called()

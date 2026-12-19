@@ -10,6 +10,7 @@ import win32gui
 from core.converter import convert_text
 from system.editor_profiles import candidate_profile, experimental_profile
 from system.foreground_route import window_executable
+from system.win32_edit import EditEligibilityError, NativeEdit, convert_native_edit
 from system.ui_automation import SelectionReader, SelectionUnavailable, NoSelection, UnsafeSelection
 from system.unicode_input import (
     build_unicode_inputs, send_unicode_inputs, normalize_line_endings,
@@ -127,6 +128,32 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
             reader.validate_provider(current, element)
 
         guard()
+        native_candidate = control_class == 'Edit'
+        if control_class == 'UIRenameTextElement' and omnibox_identity is None:
+            try:
+                native_candidate = (window_executable(window) == 'explorer.exe'
+                                    and focus.CurrentControlType == 50004)
+            except OSError:
+                native_candidate = False
+            if not native_candidate:
+                return DirectOutcome('direct_unavailable',
+                    'Explorer rename field identity could not be verified; no clipboard access.')
+        if native_candidate and omnibox_identity is None:
+            try:
+                native = NativeEdit(window, focus, guard)
+            except EditEligibilityError as error:
+                logging.getLogger('keyswitcher').warning(
+                    'Win32 Edit eligibility diagnostic: reason=%s.', error.reason)
+                return DirectOutcome('direct_unavailable',
+                    'Native Win32 Edit eligibility could not be verified; no clipboard access.')
+            except Exception as error:
+                logging.getLogger('keyswitcher').warning(
+                    'Win32 Edit eligibility diagnostic: reason=api-exception type=%s.',
+                    type(error).__name__)
+                return DirectOutcome('direct_unavailable',
+                    'Native Win32 Edit eligibility could not be verified; no clipboard access.')
+            logging.getLogger('keyswitcher').info('Native Win32 Edit route (experimental).')
+            return DirectOutcome(*convert_native_edit(native, source, target, delay_ms))
         try:
             selection = reader.read(focus)
         except NoSelection:
