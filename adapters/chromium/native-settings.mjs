@@ -12,7 +12,8 @@ export async function desktopSettings(runtime = chrome.runtime) {
             new Promise(resolve => {timer = setTimeout(() => resolve(null), 3000);})
         ]);
         if (reply?.version === 1 && reply.status === 'connected' && validSettings(reply.settings))
-            return {status: 'connected', settings: reply.settings};
+            return {status: 'connected', settings: reply.settings,
+                ...(typeof reply.browser_bound === 'boolean' ? {browserBound: reply.browser_bound} : {})};
         if (reply?.version === 1 && reply.status === 'disconnected') return {status: 'disconnected'};
         return {status: 'unavailable'};
     } catch (_) { return {status: 'unavailable'}; }

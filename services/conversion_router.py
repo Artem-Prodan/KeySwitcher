@@ -27,6 +27,11 @@ def valid_route_request(request, *, authenticated=False):
         fields |= {'token', 'family'}
         if request.get('family') not in ('vscode', 'chromium'):
             return False
+        if request['family'] == 'chromium':
+            fields.add('browser_pid')
+            pid = request.get('browser_pid')
+            if type(pid) is not int or not 0 < pid <= 0xffffffff:
+                return False
     if op != 'route_poll':
         fields.add('id')
         if not valid_id(request.get('id')):
@@ -91,6 +96,12 @@ class ConversionRouter:
             response = lambda status: {'version': 1, 'status': status}
             if self.closed:
                 return response('cancelled' if op == 'route_guard' else 'idle')
+            # Browser host supplies its own verified ancestor PID, not a JS value.
+            # Wrong browsers cannot claim, guard, finish or cancel a ticket.
+            if family == 'chromium' and job and job['family'] == family:
+                if request['browser_pid'] != job['target'][1]:
+                    return response({'route_poll': 'idle', 'route_guard': 'cancelled',
+                                     'route_finish': 'ignored'}[op])
             if op == 'route_poll':
                 if not job or job['family'] != family or job['client'] is not None:
                     return response('idle')

@@ -12,3 +12,9 @@ test('reads only settings', async () => {
 test('disconnected', async () => assert.equal((await desktopSettings({sendNativeMessage:async()=>({version:1,status:'disconnected'})})).status,'disconnected'));
 test('invalid response', async () => assert.equal((await desktopSettings({sendNativeMessage:async()=>({version:1,status:'connected',settings:{}})})).status,'unavailable'));
 test('host absent', async () => assert.equal((await desktopSettings({sendNativeMessage:async()=>{throw Error();}})).status,'unavailable'));
+test('reports native browser binding without changing synchronized settings', async () => {
+    for (const browser_bound of [true,false]) {
+        const result = await desktopSettings({sendNativeMessage:async()=>({version:1,status:'connected',settings,browser_bound})});
+        assert.deepEqual(result,{status:'connected',settings,browserBound:browser_bound});
+    }
+});

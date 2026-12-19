@@ -14,7 +14,7 @@ const connectionStatus = document.getElementById("connection-status");
 async function refreshConnection() {
     const result = await desktopSettings();
     connectionStatus.textContent = result.status === "connected" ?
-        `Desktop connected; delay ${result.settings.animation.delay_ms} ms. Desktop settings take priority.` :
+        `Desktop connected; delay ${result.settings.animation.delay_ms} ms. Desktop settings take priority. ${result.browserBound === true ? "Browser process verified." : "Browser process not verified; global routing may be unavailable."}` :
         result.status === "disconnected" ? "Desktop disconnected; standalone settings are active." :
         "Native host unavailable; standalone settings are active.";
 }

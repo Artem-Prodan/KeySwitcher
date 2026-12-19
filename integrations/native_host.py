@@ -90,11 +90,12 @@ def valid_route_reply(request, value):
     return set(value) == {'version', 'status'} and status in statuses[op]
 
 
-def request_route(request, path=None):
+def request_route(request, path=None, *, browser_pid=None):
     """Forward only allowlisted operations; the browser never receives the IPC token."""
-    if not valid_route_request(request):
+    if (not valid_route_request(request) or type(browser_pid) is not int
+            or not 0 < browser_pid <= 0xffffffff):
         return None
-    value = _exchange({**request, 'family': 'chromium'}, path)
+    value = _exchange({**request, 'family': 'chromium', 'browser_pid': browser_pid}, path)
     return value if valid_route_reply(request, value) else None
 
 
@@ -108,7 +109,7 @@ def read_exact(stream, size):
     return bytes(data)
 
 
-def serve(source, destination, getter=read_settings, route_getter=request_route):
+def serve(source, destination, getter=read_settings, route_getter=request_route, binding_getter=None):
     """Read one bounded native frame. Return False at EOF or invalid framing."""
     try:
         size = struct.unpack('<I', read_exact(source, 4))[0]
@@ -119,6 +120,8 @@ def serve(source, destination, getter=read_settings, route_getter=request_route)
                 type(request['version']) is int and request['version'] == 1 and request['op'] == 'settings'):
             settings = getter()
             reply = {'version': 1, 'status': 'connected', 'settings': settings} if settings else {'version': 1, 'status': 'disconnected'}
+            if binding_getter is not None:
+                reply['browser_bound'] = bool(binding_getter())
         elif valid_route_request(request):
             reply = route_getter(request) or {'version': 1, 'status': 'unavailable'}
         else:
@@ -136,5 +139,13 @@ if __name__ == '__main__':
         import msvcrt
         msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
         msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
-    while serve(sys.stdin.buffer, sys.stdout.buffer):
-        pass
+    # The registered launcher runs this file with -I; import the sibling only.
+    from importlib.util import spec_from_file_location, module_from_spec
+    spec = spec_from_file_location('browser_peer', Path(__file__).with_name('browser_peer.py'))
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with module.BrowserPeer() as peer:
+        while serve(sys.stdin.buffer, sys.stdout.buffer,
+                    route_getter=lambda request: request_route(request, browser_pid=peer.pid()),
+                    binding_getter=lambda: peer.pid() is not None):
+            pass

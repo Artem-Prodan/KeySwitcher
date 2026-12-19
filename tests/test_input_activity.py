@@ -53,7 +53,13 @@ def test_route_survives_motion_but_not_click_or_focus_change():
         snapshot = lambda family: (state['window'], 20, 30, activity.activity_token(state['last']), ())
         router = ConversionRouter(snapshot, {'en_to_ru': True}, 25)
         assert router.publish('chromium', 'en_to_ru', snapshot('chromium'))
-        req = {'version': 1, 'family': 'chromium', 'client': 'a'*32, 'token': 'unused'}
+        req = {
+            'version': 1,
+            'family': 'chromium',
+            'client': 'a' * 32,
+            'token': 'unused',
+            'browser_pid': 20,
+        }
         command = router.handle({**req, 'op': 'route_poll'})['command']
         guard = {**req, 'op': 'route_guard', 'id': command['id']}
         monitor.observe('mouse', activity.WM_MOUSEMOVE)

@@ -68,3 +68,13 @@ def test_bad_descriptor(tmp_path, content):
         assert read_settings(path) is None
         assert request_route({'version': 1, 'op': 'route_poll', 'client': 'a' * 32}, path) is None
     connect.assert_not_called()
+
+
+def test_settings_browser_binding_status():
+    body = json.dumps({'version':1,'op':'settings'}).encode()
+    for bound in (True, False):
+        destination = io.BytesIO()
+        settings = {'version':1,'running':True,'animation':{'delay_ms':25},'enabled':{'en_to_ru':True,'ru_to_en':True}}
+        assert serve(io.BytesIO(struct.pack('<I', len(body)) + body), destination,
+                     getter=lambda:settings, binding_getter=lambda:bound)
+        assert json.loads(destination.getvalue()[4:]) == {'version':1,'status':'connected','settings':settings,'browser_bound':bound}

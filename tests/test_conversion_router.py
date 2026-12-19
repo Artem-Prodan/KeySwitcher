@@ -18,7 +18,8 @@ TARGET = (10, 20, 30, 40, (1, 2))
 
 
 def req(op, family='vscode', client=CLIENT, **extra):
-    return {'version': 1, 'token': 'unused-in-direct-test', 'op': op, 'family': family, 'client': client, **extra}
+    return {'version': 1, 'token': 'unused-in-direct-test', 'op': op, 'family': family, 'client': client,
+            **({'browser_pid': TARGET[1]} if family == 'chromium' else {}), **extra}
 
 
 @pytest.fixture
@@ -113,11 +114,12 @@ def test_tcp_and_native_host_route(tmp_path, route):
     try:
         assert router.publish('chromium', 'en_to_ru', TARGET)
         poll = {'version': 1, 'op': 'route_poll', 'client': CLIENT}
-        ticket = request_route(poll, path)['command']
-        assert request_route({**poll, 'op': 'route_guard', 'id': ticket['id']}, path)['status'] == 'allowed'
-        assert request_route({**poll, 'op': 'route_finish', 'id': ticket['id'], 'result': 'verified'}, path)['status'] == 'finished'
+        assert request_route(poll, path, browser_pid=99)['status'] == 'idle'
+        ticket = request_route(poll, path, browser_pid=TARGET[1])['command']
+        assert request_route({**poll, 'op': 'route_guard', 'id': ticket['id']}, path, browser_pid=TARGET[1])['status'] == 'allowed'
+        assert request_route({**poll, 'op': 'route_finish', 'id': ticket['id'], 'result': 'verified'}, path, browser_pid=TARGET[1])['status'] == 'finished'
         assert not router.busy()
-        assert request_route({**poll, 'text': 'not permitted'}, path) is None
+        assert request_route({**poll, 'text': 'not permitted'}, path, browser_pid=TARGET[1]) is None
         descriptor = json.loads(path.read_text())
         bad = {**req('route_poll'), 'token': 'bad'}
         with socket.create_connection(('127.0.0.1', descriptor['port']), timeout=2) as client:
@@ -159,3 +161,29 @@ def test_main_editor_pane_not_auxiliary_widget():
     assert _editor_pane(automation, node('native-edit-context', monaco))
     assert not _editor_pane(automation, node('native-edit-context', node('monaco-editor', node('peekview-widget', monaco))))
     assert not _editor_pane(automation, node('native-edit-context', node('monaco-editor', node('sidebar'))))
+
+
+def test_other_browser_cannot_claim_guard_or_finish(route):
+    router, _ = route
+    assert router.publish('chromium', 'en_to_ru', TARGET)
+    assert router.handle(req('route_poll', family='chromium', browser_pid=99))['status'] == 'idle'
+    command = router.handle(req('route_poll', family='chromium'))['command']
+    assert router.handle(req('route_guard', family='chromium', browser_pid=99, id=command['id']))['status'] == 'cancelled'
+    assert router.handle(req('route_finish', family='chromium', browser_pid=99, id=command['id'], result='stopped'))['status'] == 'ignored'
+    assert router.handle(req('route_guard', family='chromium', id=command['id']))['status'] == 'allowed'
+    assert router.handle(req('route_finish', family='chromium', id=command['id'], result='verified'))['status'] == 'finished'
+
+
+@pytest.mark.parametrize('pid', [None, 0, -1, True, '20', 2**32])
+def test_invalid_browser_pid(route, pid):
+    router, _ = route
+    assert router.publish('chromium', 'en_to_ru', TARGET)
+    assert router.handle(req('route_poll', family='chromium', browser_pid=pid))['status'] == 'invalid-request'
+
+
+def test_old_chromium_route_without_pid_rejected(route):
+    router, _ = route
+    assert router.publish('chromium', 'en_to_ru', TARGET)
+    request = req('route_poll', family='chromium'); del request['browser_pid']
+    assert router.handle(request)['status'] == 'invalid-request'
+    assert router.handle(req('route_poll', family='chromium'))['status'] == 'command'
