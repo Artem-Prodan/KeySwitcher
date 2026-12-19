@@ -4,6 +4,7 @@ import time
 import win32gui
 
 from core.converter import convert_text
+from system.foreground_route import window_executable
 from system.ui_automation import SelectionReader, SelectionUnavailable, UnsafeSelection
 
 
@@ -22,7 +23,9 @@ def main():
             raise UnsafeSelection('No focused editor.')
         if focus.CurrentIsPassword or not focus.CurrentIsEnabled or not focus.CurrentHasKeyboardFocus:
             raise UnsafeSelection('Focused element is not eligible.')
+        print(f'Foreground executable: {window_executable(window)}')
         print(f'Focused class: {focus.CurrentClassName}')
+        print(f'Native HWND available: {bool(focus.CurrentNativeWindowHandle)}')
         print(f'Focused control type: {focus.CurrentControlType}')
         selection = reader.read(focus)
         print(f'Provider class: {selection.element.CurrentClassName}')

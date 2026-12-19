@@ -46,8 +46,8 @@ def _apis():
     return user, kernel
 
 
-def window_family(hwnd):
-    """Return a recognized family, None for other executables; raise on uncertainty."""
+def window_executable(hwnd):
+    """Return the executable basename only; raise on uncertainty."""
     user, kernel = _apis()
     pid = wintypes.DWORD()
     if not user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
@@ -60,10 +60,14 @@ def window_family(hwnd):
         size = wintypes.DWORD(len(buffer))
         if not kernel.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(size)):
             raise OSError('Foreground executable unavailable.')
-        return family_for_executable(buffer.value)
+        return PureWindowsPath(buffer.value).name.casefold()
     finally:
         kernel.CloseHandle(process)
 
+
+def window_family(hwnd):
+    """Return a recognized family, None for other executables; raise on uncertainty."""
+    return family_for_executable(window_executable(hwnd))
 
 class _LastInput(ctypes.Structure):
     _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]

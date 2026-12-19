@@ -8,6 +8,8 @@ from contextlib import contextmanager
 import win32gui
 
 from core.converter import convert_text
+from system.editor_profiles import candidate_profile, experimental_profile
+from system.foreground_route import window_executable
 from system.ui_automation import SelectionReader, SelectionUnavailable, NoSelection, UnsafeSelection
 from system.unicode_input import (
     build_unicode_inputs, send_unicode_inputs, normalize_line_endings,
@@ -96,6 +98,14 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
             raise UnsafeSelection('Focused element is not eligible.')
         control_class = focus.CurrentClassName
         element = focus
+        profile = None
+        if omnibox_identity is None and candidate_profile(control_class):
+            try:
+                profile = experimental_profile(control_class, window_executable(window),
+                                               focus.CurrentControlType)
+            except OSError:
+                # No experimental write without a verified foreground executable.
+                pass
         if omnibox_identity is not None:
             if (control_class != 'OmniboxViewViews' or focus.CurrentControlType != 50004
                     or tuple(focus.GetRuntimeId()) != omnibox_identity):
@@ -123,10 +133,10 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
 
         element = selection.element
         guard()
-        # Read-only range validation does not establish that a provider handles
-        # selection and injected input correctly. Only use the manually verified
-        # native editor path; other editors require a dedicated editing adapter.
-        expected_class = 'OmniboxViewViews' if omnibox_identity is not None else 'RichEditD2DPT'
+        # A read-only probe is not proof of editing compatibility. Experimental
+        # profiles must match the foreground process and the exact focused provider.
+        expected_class = ('OmniboxViewViews' if omnibox_identity is not None
+                          else control_class if profile else 'RichEditD2DPT')
         if (control_class != expected_class or element.CurrentClassName != expected_class
                 or not reader.automation.CompareElements(focus, element)):
             return DirectOutcome('direct_unavailable',
@@ -156,6 +166,20 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
                 guard()
                 reader.character_range(element, before + original[:index], old,
                                        original[index + 1:] + after)
+        if profile:
+            # Bound the initial compatibility trial and prove every changed range
+            # before touching the document. Revalidate each range again at write time.
+            if len(original) > 256:
+                raise UnsafeSelection('Experimental selection exceeds 256 characters.')
+            if profile in ('windows_search', 'explorer_address') and any(
+                    c in before + original + after for c in ('\n', '\r', '\t')):
+                raise UnsafeSelection('Unsupported single-line system field.')
+            for index, old, _, _ in steps:
+                guard()
+                reader.character_range(element, before + original[:index], old,
+                                       original[index + 1:] + after)
+            logging.getLogger('keyswitcher').info(
+                'Experimental UIA route (%s).', profile)
         # Context revalidation checks both the exact selection and full document.
         reader.revalidate(selection, expected_context=(before, after))
         guard()

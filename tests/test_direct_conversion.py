@@ -441,3 +441,84 @@ def test_omnibox_no_fallback_even_if_configured():
         result = convert_selection('en', 'ru', allow_clipboard_fallback=True, omnibox_identity=(1, 2))
         assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
         clipboard.assert_not_called()
+
+
+@pytest.mark.parametrize('cls,exe', [
+    ('class Ui::InputField::Inner', 'telegram.exe'),
+    ('markup_a editor_b slateTextArea_c', 'discord.exe'),
+    ('RichEditBox', 'searchapp.exe'),
+    ('TextBox', 'explorer.exe'),
+])
+def test_experimental_profile_preflights_then_edits(reader, cls, exe):
+    obj, element, send, _ = reader
+    element.CurrentClassName = cls
+    element.CurrentControlType = 50004
+    with patch('services.direct_conversion.window_executable', return_value=exe):
+        assert try_direct_conversion('en', 'ru', 100).status == 'input_verified'
+    assert obj.character_range.call_count == 12
+    assert send.call_count == 6
+    assert obj.document_text.return_value == 'before привет after'
+
+
+def test_experimental_profile_wrong_process_never_edits(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'TextBox'
+    element.CurrentControlType = 50004
+    with patch('services.direct_conversion.window_executable', return_value='other.exe'):
+        assert try_direct_conversion('en', 'ru', 100).status == 'direct_unavailable'
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+
+
+def test_experimental_preflight_failure_never_edits(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'RichEditBox'
+    element.CurrentControlType = 50004
+    obj.character_range.side_effect = UnsafeSelection('Unverified range.')
+    with patch('services.direct_conversion.window_executable', return_value='searchapp.exe'), \
+         pytest.raises(UnsafeSelection):
+        try_direct_conversion('en', 'ru', 100)
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+
+
+def test_experimental_failed_ack_never_falls_back(reader):
+    obj, element, send, ack = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    ack.side_effect = InputVerificationError('Unverified input.')
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), \
+         patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', allow_clipboard_fallback=True)
+    assert result.status == ConversionStatus.INPUT_FAILED
+    assert send.call_count == 1
+    clipboard.assert_not_called()
+
+
+def test_experimental_late_preflight_failure_never_edits(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    locate = obj.character_range.side_effect
+    def fail_last(*args):
+        if obj.character_range.call_count == 6:
+            raise UnsafeSelection('Last range unavailable.')
+        return locate(*args)
+    obj.character_range.side_effect = fail_last
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), \
+         pytest.raises(UnsafeSelection):
+        try_direct_conversion('en', 'ru', 100)
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+
+
+def test_experimental_selection_limit(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    obj.read.return_value.text = 'a' * 257
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), \
+         pytest.raises(UnsafeSelection):
+        try_direct_conversion('en', 'ru', 100)
+    obj.character_range.assert_not_called()
+    send.assert_not_called()
