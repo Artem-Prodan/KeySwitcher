@@ -4,8 +4,8 @@ from system.editor_profiles import candidate_profile, experimental_profile
 
 @pytest.mark.parametrize('cls,exe,expected', [
     ('class Ui::InputField::Inner', 'Telegram.exe', 'telegram'),
-    ('markup_ku1OHH editor_SHcSVi slateTextArea_q99V_-', 'Discord.exe', 'discord'),
-    ('editor_new slateTextArea_new markup_new', 'DiscordPTB.exe', 'discord'),
+    ('markup_ku1OHH editor_SHcSVi slateTextArea_q99V_-', 'Discord.exe', None),
+    ('editor_new slateTextArea_new markup_new', 'DiscordPTB.exe', None),
     ('RichEditBox', 'SearchApp.exe', 'windows_search'),
     ('RichEditBox', 'SearchHost.exe', 'windows_search'),
     ('TextBox', 'explorer.exe', 'explorer_address'),
@@ -24,3 +24,9 @@ def test_profiles_require_class_and_process(cls, exe, expected):
 def test_non_edit_type_is_not_eligible():
     assert candidate_profile('RichEditBox') == 'windows_search'
     assert experimental_profile('RichEditBox', 'SearchApp.exe', 50030) is None
+
+
+def test_discord_candidate_is_recognized_but_disabled():
+    cls = "markup_a editor_b slateTextArea_c"
+    assert candidate_profile(cls) == "discord"
+    assert experimental_profile(cls, "discord.exe", 50004) is None

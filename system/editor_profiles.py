@@ -6,7 +6,6 @@ _SEARCH_PROCESSES = frozenset({
     "searchapp.exe", "searchui.exe", "searchhost.exe",
     "startmenuexperiencehost.exe", "explorer.exe",
 })
-_DISCORD_PROCESSES = frozenset({"discord.exe", "discordptb.exe", "discordcanary.exe"})
 _DISCORD_CLASS = re.compile(r"slateTextArea_[A-Za-z0-9_-]+\Z")
 
 
@@ -34,8 +33,7 @@ def experimental_profile(control_class, executable, control_type):
     executable = executable.casefold()
     allowed = {
         "telegram": {"telegram.exe"},
-        "discord": _DISCORD_PROCESSES,
         "windows_search": _SEARCH_PROCESSES,
         "explorer_address": {"explorer.exe"},
     }
-    return profile if profile and executable in allowed[profile] else None
+    return profile if profile in allowed and executable in allowed[profile] else None

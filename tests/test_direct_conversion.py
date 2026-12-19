@@ -445,7 +445,6 @@ def test_omnibox_no_fallback_even_if_configured():
 
 @pytest.mark.parametrize('cls,exe', [
     ('class Ui::InputField::Inner', 'telegram.exe'),
-    ('markup_a editor_b slateTextArea_c', 'discord.exe'),
     ('RichEditBox', 'searchapp.exe'),
     ('TextBox', 'explorer.exe'),
 ])
@@ -522,3 +521,17 @@ def test_experimental_selection_limit(reader):
         try_direct_conversion('en', 'ru', 100)
     obj.character_range.assert_not_called()
     send.assert_not_called()
+
+
+@pytest.mark.parametrize('allow_fallback', [False, True])
+def test_discord_is_disabled_before_read_or_write(reader, allow_fallback):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'markup_a editor_b slateTextArea_c'
+    element.CurrentControlType = 50004
+    with patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', allow_clipboard_fallback=allow_fallback)
+    assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+    obj.read.assert_not_called()
+    obj.select_character.assert_not_called()
+    send.assert_not_called()
+    clipboard.assert_not_called()

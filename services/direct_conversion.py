@@ -99,7 +99,12 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         control_class = focus.CurrentClassName
         element = focus
         profile = None
-        if omnibox_identity is None and candidate_profile(control_class):
+        candidate = candidate_profile(control_class)
+        # Discord UIA selection and character boundaries proved unstable in manual tests.
+        if candidate == "discord":
+            return DirectOutcome("direct_unavailable",
+                "Discord editor is not supported; no input or clipboard operations were performed.")
+        if omnibox_identity is None and candidate:
             try:
                 profile = experimental_profile(control_class, window_executable(window),
                                                focus.CurrentControlType)
