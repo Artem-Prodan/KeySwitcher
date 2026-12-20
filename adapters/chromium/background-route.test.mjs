@@ -50,7 +50,7 @@ test('global worker claims only focused permitted tabs and checks guard sender',
         }},
     };
     const realInterval=globalThis.setInterval;
-    globalThis.setInterval=()=>1;
+    globalThis.setInterval=(_callback, delay)=>{assert.equal(delay,200); return 1;};
     let worker;
     try {worker=await import('./background.mjs');} finally {globalThis.setInterval=realInterval;}
     await new Promise(resolve=>setImmediate(resolve));

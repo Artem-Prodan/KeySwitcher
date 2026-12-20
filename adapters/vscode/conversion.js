@@ -1,6 +1,7 @@
 "use strict";
 const layouts = require("./layouts.json");
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Zero delay still yields to the extension host without a timer wait.
+const pause = ms => new Promise(resolve => ms === 0 ? setImmediate(resolve) : setTimeout(resolve, ms));
 function convertText(text, direction) {
     if (!Object.hasOwn(layouts, direction)) throw new Error("Unsupported direction");
     const map = layouts[direction];

@@ -47,7 +47,7 @@ function activate(context) {
             polling = false;
         }
     }
-    if (!vscode.env.remoteName) timer = setInterval(() => { void poll(); }, 180);
+    if (!vscode.env.remoteName) timer = setInterval(() => { void poll(); }, 100);
     context.subscriptions.push({dispose() { disposed = true; clearInterval(timer); }});
     context.subscriptions.push(vscode.commands.registerCommand("keyswitcher.connectionStatus", async () => {
         const shared = await desktopSettings();

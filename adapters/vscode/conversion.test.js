@@ -88,3 +88,20 @@ test("routed edit stops after one verified character on guard revocation", async
     assert.equal(f.value(), "пhbdtn");
     assert.equal(f.calls(), 1);
 });
+
+// The fast path must still yield and detect intervening focus changes.
+test("zero delay yields before editing and checks focus again", async () => {
+    const f = fixture("ghbdtn", 0, 6);
+    const pending = convertSelection(f.vscode, "en_to_ru", 0);
+    f.vscode.window.state.focused = false;
+    await pending;
+    assert.equal(f.calls(), 0);
+    assert.equal(f.value(), "ghbdtn");
+});
+
+test("zero delay preserves per-character editing and final verification", async () => {
+    const f = fixture("ghbdtn", 0, 6);
+    assert.equal(await convertSelection(f.vscode, "en_to_ru", 0), "Selection converted and verified.");
+    assert.equal(f.calls(), 6);
+    assert.equal(f.value(), "привет");
+});
