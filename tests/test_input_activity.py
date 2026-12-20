@@ -96,3 +96,17 @@ def test_native_omnibox_only_in_verified_toolbar():
     assert _native_omnibox_identity(auto, fake, 123, 7) is None
     assert _native_omnibox_identity(auto, node('OmniboxViewViews', 50004, location, CurrentIsPassword=True), 123, 7) is None
     assert _native_omnibox_identity(auto, node('OmniboxViewViews', 50004, location, CurrentHasKeyboardFocus=False), 123, 7) is None
+
+
+@pytest.mark.parametrize('flags, marker, expected', [
+    (0x10, activity.OWN_INPUT_MARKER, 0),
+    (0, activity.OWN_INPUT_MARKER, 1),
+    (0x10, 0, 1),
+    (0, 0, 1),
+])
+def test_only_tagged_injected_keyboard_events_are_excluded(flags, marker, expected):
+    monitor = activity.InputActivity()
+    monitor.observe('keyboard', 0x100, flags=flags, extra_info=marker)
+    assert monitor.epoch == expected
+    monitor.observe('mouse', 0x201, flags=flags, extra_info=marker)
+    assert monitor.epoch == expected + 1

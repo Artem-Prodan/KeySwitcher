@@ -234,3 +234,20 @@ def test_animated_cancel_and_no_duplicate_input(page):
     assert page.evaluate('window.edits') == 1
     page.keyboard.press('Control+z')
     assert field.input_value() == 'ghbdtn'
+
+
+@pytest.mark.parametrize('mode', ['instant', 'animated'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_plain_slate_like_editor(mode, reverse, page):
+    """DOM-only regression, not Discord's actual React/Slate runtime."""
+    initial = ['ghbdtn', 'vbh'] if not reverse else ['привет', 'мир']
+    expected = ['привет', 'мир'] if not reverse else ['ghbdtn', 'vbh']
+    mapping = dict(zip('ghbdtnvbh', 'приветмир'))
+    if reverse:
+        mapping = {v:k for k,v in mapping.items()}
+    markup = ''.join('<div data-slate-node="element"><span data-slate-node="text"><span data-slate-leaf="true"><span data-slate-string="true">' + word + '</span></span></span></div>' for word in initial)
+    page.set_content('<div contenteditable="true" role="textbox" data-slate-editor="true" data-slate-node="value">'+markup+'</div>')
+    select_editable(page)
+    assert run(page, direction=mapping, mode=mode) == 'verified-dom'
+    assert page.locator('[data-slate-string]').all_text_contents() == expected
+    assert page.locator('[data-slate-node="element"]').count() == 2

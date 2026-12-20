@@ -27,7 +27,7 @@
     },
     "animation": {
         "delay_ms": 0,
-        "mode": "animated"
+        "mode": "instant"
     },
     "conversion": {
         "allow_clipboard_fallback": false

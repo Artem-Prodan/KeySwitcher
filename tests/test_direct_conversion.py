@@ -525,11 +525,12 @@ def test_experimental_selection_limit(reader):
 
 
 @pytest.mark.parametrize('allow_fallback', [False, True])
-def test_discord_is_disabled_before_read_or_write(reader, allow_fallback):
+def test_discord_unknown_process_is_rejected_before_read_or_write(reader, allow_fallback):
     obj, element, send, _ = reader
     element.CurrentClassName = 'markup_a editor_b slateTextArea_c'
     element.CurrentControlType = 50004
-    with patch('services.conversion.perform_conversion') as clipboard:
+    with patch('services.conversion.perform_conversion') as clipboard, \
+         patch('services.direct_conversion.window_executable', return_value='other.exe'):
         result = convert_selection('en', 'ru', allow_clipboard_fallback=allow_fallback)
     assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
     obj.read.assert_not_called()
@@ -854,3 +855,18 @@ def test_notepad_native_animated_route_unchanged(reader):
         assert try_direct_conversion('en', 'ru', 100, mode='animated').status == 'input_verified'
     native.assert_not_called()
     assert send.call_count == 6
+
+
+@pytest.mark.parametrize('mode', ['animated', 'instant'])
+def test_discord_uses_new_route_not_generic_range_selection(reader, mode):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'markup_a editor_b slateTextArea_c'
+    element.CurrentControlType = 50004
+    with patch('services.direct_conversion.window_executable', return_value='discord.exe'), \
+         patch('services.direct_conversion.convert_discord', return_value=('input_verified', 'Verified.')) as route:
+        result = try_direct_conversion('en', 'ru', 100, mode=mode, delay_ms=50)
+    assert result.status == 'input_verified'
+    assert route.call_args.args[-3:-1] == (50, mode)
+    obj.character_range.assert_not_called()
+    obj.select_character.assert_not_called()
+    send.assert_not_called()

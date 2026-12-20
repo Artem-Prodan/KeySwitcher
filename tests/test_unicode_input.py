@@ -71,3 +71,17 @@ def test_partial_key_chord_only_releases_keys(monkeypatch):
     assert api.SendInput.call_count == 2
     releases = api.SendInput.call_args.args[1]
     assert [(e.ki.wVk, e.ki.dwFlags) for e in releases] == [(0x43, 2), (0x11, 2)]
+
+
+def test_navigation_events_use_only_shift_and_extended_arrows():
+    from system.unicode_input import build_navigation_inputs, OWN_INPUT_MARKER
+    events = build_navigation_inputs(0x27, 2, extend=True)
+    assert [(e.ki.wVk, e.ki.dwFlags) for e in events] == [(16,0),(39,1),(39,3),(39,1),(39,3),(16,2)]
+    assert all(e.ki.dwExtraInfo == OWN_INPUT_MARKER for e in events)
+
+
+@pytest.mark.parametrize('key,count', [(13,1),(9,1),(39,0),(39,257)])
+def test_navigation_rejects_non_arrow_and_unbounded_events(key,count):
+    from system.unicode_input import build_navigation_inputs
+    with pytest.raises(ValueError):
+        build_navigation_inputs(key,count)

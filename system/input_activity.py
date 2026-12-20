@@ -5,6 +5,13 @@ import ctypes
 from ctypes import wintypes
 from threading import Event, Thread
 from contextlib import contextmanager
+from system.unicode_input import OWN_INPUT_MARKER
+
+
+class _KeyboardHookMetadata(ctypes.Structure):
+    _fields_ = [("_vk", ctypes.c_uint32), ("_scan", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("_time", ctypes.c_uint32),
+                ("extra", ctypes.c_size_t)]
 
 WM_MOUSEMOVE = 0x0200
 WM_MOUSEWHEEL = 0x020A
@@ -32,9 +39,11 @@ class InputActivity:
         self.thread_id = None
         self.user = None
 
-    def observe(self, kind, message):
+    def observe(self, kind, message, *, flags=0, extra_info=0):
         # Called only by the hook thread. Python integer assignments are atomic
         # in the supported regular CPython build; no per-event data is stored.
+        if kind == "keyboard" and flags & 0x10 and extra_info == OWN_INPUT_MARKER:
+            return  # Only our explicitly tagged synthetic input.
         if interrupts(kind, message):
             self.epoch += 1
 
@@ -91,9 +100,13 @@ class InputActivity:
             def callback(kind):
                 @callback_type
                 def handle(code, wparam, lparam):
-                    # No dereference of lParam: no virtual key, scan code or mouse position.
+                    # Read only injection flags and the marker, never key codes or positions.
                     if code == 0:
-                        self.observe(kind, int(wparam))
+                        if kind == 'keyboard' and lparam:
+                            metadata = ctypes.cast(lparam, ctypes.POINTER(_KeyboardHookMetadata)).contents
+                            self.observe(kind, int(wparam), flags=metadata.flags, extra_info=metadata.extra)
+                        else:
+                            self.observe(kind, int(wparam))
                     return user.CallNextHookEx(None, code, wparam, lparam)
                 return handle
 

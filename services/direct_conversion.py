@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import win32gui
 
 from core.converter import convert_text
+from services.discord_conversion import convert_discord
 from system.editor_profiles import candidate_profile, experimental_profile
 from system.foreground_route import window_executable
 from system.win32_edit import (
@@ -265,10 +266,6 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         element = focus
         profile = None
         candidate = candidate_profile(control_class)
-        # Discord UIA selection and character boundaries proved unstable in manual tests.
-        if candidate == "discord":
-            return DirectOutcome("direct_unavailable",
-                "Discord editor is not supported; no input or clipboard operations were performed.")
         if omnibox_identity is None and candidate:
             try:
                 profile = experimental_profile(control_class, window_executable(window),
@@ -276,6 +273,9 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
             except OSError:
                 # No experimental write without a verified foreground executable.
                 pass
+        if candidate == "discord" and profile != "discord":
+            return DirectOutcome("direct_unavailable",
+                "Discord editor identity could not be verified; no input or clipboard operations performed.")
         if omnibox_identity is not None:
             if (control_class != 'OmniboxViewViews' or focus.CurrentControlType != 50004
                     or tuple(focus.GetRuntimeId()) != omnibox_identity):
@@ -349,6 +349,10 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         if len(original) != len(converted):
             raise UnsafeSelection("Conversion changes the number of characters.")
         before, after = reader.document_context(selection)
+        if profile == 'discord':
+            logging.getLogger('keyswitcher').info('Experimental Discord keyboard-navigation route (%s).', mode)
+            return DirectOutcome(*convert_discord(reader, selection, guard, window, before, after,
+                                                   original, converted, delay_ms, mode, timing))
         # Select the safe strategy before any edit. Never batch input in Notepad.
         notepad_fast_path = mode == "instant" and expected_class == 'RichEditD2DPT'
         telegram_multiline = (mode == "instant" and profile == "telegram"

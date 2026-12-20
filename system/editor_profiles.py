@@ -33,6 +33,7 @@ def experimental_profile(control_class, executable, control_type):
     executable = executable.casefold()
     allowed = {
         "telegram": {"telegram.exe"},
+        "discord": {"discord.exe", "discordptb.exe", "discordcanary.exe"},
         "windows_search": _SEARCH_PROCESSES,
         "explorer_address": {"explorer.exe"},
     }
