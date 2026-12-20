@@ -1,5 +1,5 @@
 """Conservative Windows foreground identification for adapter routing.
-Never read document text, titles, clipboard data or arbitrary UIA values.
+Do not read document text, titles or clipboard data. The Realbox probe checks only a fixed new-tab document identity.
 """
 import ctypes
 from ctypes import wintypes
@@ -228,5 +228,25 @@ def browser_omnibox_identity(window):
         focus = reader.automation.GetFocusedElement()
         identity = _native_omnibox_identity(reader.automation, focus, window, before[1])
         return identity if identity and foreground_snapshot() == before else None
+    except Exception:
+        return None
+
+
+def browser_realbox_identity(window):
+    """Identify a verified supported new-tab field, without editing it."""
+    from system.realbox import focused_identity, SUPPORTED_BROWSERS
+    try:
+        before = foreground_snapshot()
+        if not before or before[0] != window:
+            return None
+        executable = window_executable(window)
+        if executable not in SUPPORTED_BROWSERS:
+            return None
+        reader = _reader()
+        focus = reader.automation.GetFocusedElement()
+        identity = focused_identity(reader, focus, executable)
+        current = reader.automation.GetFocusedElement()
+        return identity if (identity and current and reader.automation.CompareElements(focus, current)
+                            and foreground_snapshot() == before) else None
     except Exception:
         return None

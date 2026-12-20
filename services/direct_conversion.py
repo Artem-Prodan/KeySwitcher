@@ -10,7 +10,8 @@ import win32gui
 from core.converter import convert_text
 from services.discord_conversion import convert_discord
 from system.editor_profiles import candidate_profile, experimental_profile
-from system.foreground_route import window_executable
+from system.foreground_route import window_executable, foreground_snapshot
+from system.realbox import RealboxReader, focused_identity
 from system.win32_edit import (
     EditEligibilityError, NativeEdit, NativeNotepadEdit, State, split_at, units,
     convert_native_edit,
@@ -242,17 +243,17 @@ def _try_notepad_native(reader, selection, guard, window, focus, before, after,
     return DirectOutcome('input_verified', 'Native Notepad Instant replacement verified by the editor.')
 
 
-def try_direct_conversion(source, target, window, *, delay_ms=0, omnibox_identity=None, mode="animated"):
+def try_direct_conversion(source, target, window, *, delay_ms=0, omnibox_identity=None, mode="animated", realbox_identity=None):
     timing = DirectTiming()
     status = "aborted"
     try:
-        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing, omnibox_identity=omnibox_identity, mode=mode)
+        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing, omnibox_identity=omnibox_identity, mode=mode, realbox_identity=realbox_identity)
         status = result.status
         return result
     finally:
         timing.report(status)
 
-def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_identity=None, mode="animated"):
+def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_identity=None, mode="animated", realbox_identity=None):
     if mode not in ("animated", "instant"):
         raise ValueError("Invalid conversion mode.")
     if type(delay_ms) is not int or not 0 <= delay_ms <= 150:
@@ -262,11 +263,23 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         focus = reader.automation.GetFocusedElement()
         if not focus or focus.CurrentIsPassword or not focus.CurrentIsEnabled or not focus.CurrentHasKeyboardFocus:
             raise UnsafeSelection('Focused element is not eligible.')
+        realbox_snapshot = None
+        if realbox_identity is not None:
+            realbox_snapshot = foreground_snapshot()
+            if (not realbox_snapshot or realbox_snapshot[0] != window
+                    or realbox_snapshot[3][0] != 'activity'):
+                raise UnsafeSelection('Realbox requires verified foreground and input monitor.')
+            base = reader
+            def identity_check(node):
+                return focused_identity(base, node, window_executable(window))
+            if identity_check(focus) != realbox_identity:
+                raise UnsafeSelection('Realbox identity changed.')
+            reader = RealboxReader(base, realbox_identity, identity_check)
         control_class = focus.CurrentClassName
         element = focus
         profile = None
         candidate = candidate_profile(control_class)
-        if omnibox_identity is None and candidate:
+        if omnibox_identity is None and realbox_identity is None and candidate:
             try:
                 profile = experimental_profile(control_class, window_executable(window),
                                                focus.CurrentControlType)
@@ -290,6 +303,8 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
                     or not current.CurrentHasKeyboardFocus):
                 raise UnsafeSelection('Focused element changed or is not eligible.')
             reader.validate_provider(current, element)
+            if realbox_snapshot is not None and foreground_snapshot() != realbox_snapshot:
+                raise UnsafeSelection('Realbox foreground or input changed.')
 
         guard()
         native_candidate = control_class == 'Edit'
@@ -302,7 +317,7 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
             if not native_candidate:
                 return DirectOutcome('direct_unavailable',
                     'Explorer rename field identity could not be verified; no clipboard access.')
-        if native_candidate and omnibox_identity is None:
+        if native_candidate and omnibox_identity is None and realbox_identity is None:
             try:
                 native = NativeEdit(window, focus, guard)
             except EditEligibilityError as error:
@@ -325,7 +340,7 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         except NoSelection:
             return DirectOutcome('no_text', 'No selected text.')
         except SelectionUnavailable:
-            if mode == 'animated' and omnibox_identity is None and control_class == 'native-edit-context':
+            if mode == 'animated' and omnibox_identity is None and realbox_identity is None and control_class == 'native-edit-context':
                 return DirectOutcome('fallback', 'Selection is not exposed.', guard)
             return DirectOutcome('direct_unavailable', 'Editor does not expose a verified selection; clipboard was not accessed.')
 
@@ -334,7 +349,7 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         # A read-only probe is not proof of editing compatibility. Experimental
         # profiles must match the foreground process and the exact focused provider.
         expected_class = ('OmniboxViewViews' if omnibox_identity is not None
-                          else control_class if profile else 'RichEditD2DPT')
+                          else control_class if profile or realbox_identity is not None else 'RichEditD2DPT')
         if (control_class != expected_class or element.CurrentClassName != expected_class
                 or not reader.automation.CompareElements(focus, element)):
             return DirectOutcome('direct_unavailable',
@@ -349,6 +364,14 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         if len(original) != len(converted):
             raise UnsafeSelection("Conversion changes the number of characters.")
         before, after = reader.document_context(selection)
+        if realbox_identity is not None:
+            # Single-line search field. Use the already-tested navigation path
+            # with a reader restricted to this exact verified search field.
+            if len(original) > 256 or any(c in before + original + after for c in ('\n', '\r', '\t')):
+                raise UnsafeSelection('Unsupported Realbox selection.')
+            return DirectOutcome(*convert_discord(reader, selection, guard, window, before, after,
+                                                   original, converted, delay_ms, mode, timing,
+                                                   label='Realbox'))
         if profile == 'discord':
             logging.getLogger('keyswitcher').info('Experimental Discord keyboard-navigation route (%s).', mode)
             return DirectOutcome(*convert_discord(reader, selection, guard, window, before, after,

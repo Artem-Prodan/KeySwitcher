@@ -254,6 +254,7 @@ def convert_selection(
     animation_delay_ms: int = 0,
     conversion_mode: str = "animated",
     omnibox_identity=None,
+    realbox_identity=None,
 ) -> ConversionResult:
 
     if not _operation_lock.acquire(blocking=False):
@@ -269,8 +270,8 @@ def convert_selection(
         if conversion_mode == "instant":
             direct_enabled = True
             allow_clipboard_fallback = False
-        if omnibox_identity is not None:
-            # Never use the clipboard for the native browser toolbar.
+        if omnibox_identity is not None or realbox_identity is not None:
+            # Never use the clipboard for verified browser UI fields.
             direct_enabled = True
             allow_clipboard_fallback = False
         if direct_enabled:
@@ -289,6 +290,8 @@ def convert_selection(
                 direct_options['mode'] = conversion_mode
             if omnibox_identity is not None:
                 direct_options['omnibox_identity'] = omnibox_identity
+            if realbox_identity is not None:
+                direct_options['realbox_identity'] = realbox_identity
             outcome = try_direct_conversion(source_layout, target_layout, window, **direct_options)
             if outcome.status != "fallback":
                 return ConversionResult(ConversionStatus(outcome.status), outcome.message)

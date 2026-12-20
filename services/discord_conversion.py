@@ -39,7 +39,7 @@ def _unsupported_count(text):
     )
 
 
-def _log_selection_rejection(original, converted, reason):
+def _log_selection_rejection(original, converted, reason, label="Discord"):
     # Only fixed structural categories and a count; never report arbitrary
     # character values, selected text, or surrounding document contents.
     known = (('lf', '\n'), ('vertical-tab', '\v'), ('nel', '\u0085'),
@@ -54,22 +54,22 @@ def _log_selection_rejection(original, converted, reason):
         for i, c in enumerate(original) if c == SENTINEL
     }
     logging.getLogger('keyswitcher').warning(
-        'Discord selection diagnostic: reason=%s structural=%s unsupported=%d sentinel-position=%s.',
-        reason, flags, _unsupported_count(original), ','.join(sorted(positions)) or 'none')
+        '%s selection diagnostic: reason=%s structural=%s unsupported=%d sentinel-position=%s.',
+        label, reason, flags, _unsupported_count(original), ','.join(sorted(positions)) or 'none')
 
 
-def _plan(original, converted, mode):
+def _plan(original, converted, mode, label="Discord"):
     if (mode not in ('animated', 'instant') or not original or len(original) > MAX_SELECTION
             or len(original) != len(converted)):
-        _log_selection_rejection(original, converted, 'mode-or-length')
-        raise UnsafeSelection('Discord experimental route requires plain EN/RU text of at most 256 characters.')
+        _log_selection_rejection(original, converted, 'mode-or-length', label)
+        raise UnsafeSelection(f'{label} experimental route requires plain EN/RU text of at most 256 characters.')
     if _unsupported_count(original) or _unsupported_count(converted):
-        _log_selection_rejection(original, converted, 'unsupported-character')
-        raise UnsafeSelection('Discord selection contains unsupported characters; no input submitted.')
+        _log_selection_rejection(original, converted, 'unsupported-character', label)
+        raise UnsafeSelection(f'{label} selection contains unsupported characters; no input submitted.')
     if any(old != new and (old in PRESERVED or new in PRESERVED)
            for old, new in zip(original, converted)):
-        _log_selection_rejection(original, converted, 'changed-boundary')
-        raise UnsafeSelection('Discord structural boundaries must remain unchanged.')
+        _log_selection_rejection(original, converted, 'changed-boundary', label)
+        raise UnsafeSelection(f'{label} structural boundaries must remain unchanged.')
     if mode == 'instant' and not any(c in PRESERVED for c in original):
         spans = [(0, len(original))] if original != converted else []
     else:
@@ -85,25 +85,25 @@ def _plan(original, converted, mode):
 
 
 def convert_discord(reader, selection, focus_guard, window, before, after,
-                    original, converted, delay_ms, mode, timing):
+                    original, converted, delay_ms, mode, timing, *, label="Discord"):
     """Prove each actual keyboard selection using fresh prefix/text/suffix reads.
 
     This is not an atomic transaction. A failed submission may leave a partial
     edit. The original range is never reused to move or compare live endpoints.
     """
     logger = logging.getLogger('keyswitcher')
-    edits = _plan(original, converted, mode)
+    edits = _plan(original, converted, mode, label)
     if not edits:
         return 'unchanged_text', 'Selected text does not require conversion.'
     element = selection.element
     initial = foreground_snapshot()
     if not initial or initial[0] != window or initial[3][0] != 'activity':
-        return 'direct_unavailable', 'Discord route requires an active input monitor; no input submitted.'
+        return 'direct_unavailable', f'{label} route requires an active input monitor; no input submitted.'
 
     def guard():
         focus_guard()
         if foreground_snapshot() != initial:
-            raise UnsafeSelection('Discord foreground or input changed.')
+            raise UnsafeSelection(f'{label} foreground or input changed.')
 
     def matches(document, prefix, selected='', suffix=''):
         guard()
@@ -124,20 +124,20 @@ def convert_discord(reader, selection, focus_guard, window, before, after,
 
     def require(document, prefix, selected='', suffix=''):
         if not matches(document, prefix, selected, suffix):
-            raise UnsafeSelection('Discord selection or document did not match.')
+            raise UnsafeSelection(f'{label} selection or document did not match.')
 
     def wait(document, prefix, selected='', suffix='', *, unchanged=False):
         deadline = time.monotonic() + ACK_TIMEOUT
         while True:
             guard()
             if unchanged and reader.document_text(element) != document:
-                raise UnsafeSelection('Discord document changed during navigation.')
+                raise UnsafeSelection(f'{label} document changed during navigation.')
             if matches(document, prefix, selected, suffix):
                 # Independently re-read the current selection/context immediately.
                 require(document, prefix, selected, suffix)
                 return
             if time.monotonic() >= deadline:
-                raise UnsafeSelection('Discord editor did not acknowledge the expected state.')
+                raise UnsafeSelection(f'{label} editor did not acknowledge the expected state.')
             time.sleep(ACK_POLL)
 
     def navigate(key, count=1, *, extend=False):
@@ -152,7 +152,7 @@ def convert_discord(reader, selection, focus_guard, window, before, after,
         remove U+FEFF from document comparisons or correct an overshoot.
         """
         if not target.startswith(prefix):
-            raise UnsafeSelection('Discord navigation target is invalid.')
+            raise UnsafeSelection(f'{label} navigation target is invalid.')
         while prefix != target:
             require(document, prefix)
             navigate(RIGHT)
@@ -160,16 +160,16 @@ def convert_discord(reader, selection, focus_guard, window, before, after,
             while True:
                 guard()
                 if reader.document_text(element) != document:
-                    raise UnsafeSelection('Discord document changed during navigation.')
+                    raise UnsafeSelection(f'{label} document changed during navigation.')
                 observed = reader.caret_prefix(element)
                 if observed is not None and observed != prefix:
                     if not observed.startswith(prefix) or not target.startswith(observed):
-                        raise UnsafeSelection('Discord navigation exceeded the verified gap.')
+                        raise UnsafeSelection(f'{label} navigation exceeded the verified gap.')
                     require(document, observed)
                     prefix = observed
                     break
                 if time.monotonic() >= deadline:
-                    raise UnsafeSelection('Discord marker navigation was not acknowledged.')
+                    raise UnsafeSelection(f'{label} marker navigation was not acknowledged.')
                 time.sleep(ACK_POLL)
 
     current = original
@@ -220,9 +220,9 @@ def convert_discord(reader, selection, focus_guard, window, before, after,
             wait(before + current + after, before + current[:position])
             timing.completed += 1
     except Exception as error:
-        logger.warning('Discord navigation diagnostic: stage=%s character=%d submitted=%d verified=%d type=%s.',
+        logger.warning(f'{label} navigation diagnostic: stage=%s character=%d submitted=%d verified=%d type=%s.',
                        stage, index, timing.submitted, timing.completed, type(error).__name__)
         if timing.submitted:
-            raise InputVerificationError('Discord input stopped; inspect the document. Do not retry automatically.') from error
-        raise UnsafeSelection('Discord navigation or selection could not be verified; no text input submitted.') from error
-    return 'input_verified', 'Discord conversion verified by the editor.'
+            raise InputVerificationError(f'{label} input stopped; inspect the document. Do not retry automatically.') from error
+        raise UnsafeSelection(f'{label} navigation or selection could not be verified; no text input submitted.') from error
+    return 'input_verified', f'{label} conversion verified by the editor.'

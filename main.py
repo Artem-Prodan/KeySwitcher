@@ -14,7 +14,7 @@ from services.conversion import (
 from services.logging_setup import setup_logging
 from services.local_ipc import LocalIPC
 from services.conversion_router import ConversionRouter
-from system.foreground_route import route_snapshot, window_family, focus_session, worker_focus_session, browser_omnibox_identity
+from system.foreground_route import route_snapshot, window_family, focus_session, worker_focus_session, browser_omnibox_identity, browser_realbox_identity
 
 from system.hotkey import (
     MODIFIER_KEYS,
@@ -199,7 +199,8 @@ def run_engine(stop_event=None, activity=None):
             if stop_event is not None and stop_event.is_set():
                 break
 
-            # A recognized adapter target never falls back to keyboard or clipboard input.
+            # Adapter routes never fall back to keyboard or clipboard input.
+            # Independently verified browser UI fields have their own native route.
             if router is not None and router.busy():
                 logger.info("Adapter route busy; hotkey ignored.")
                 continue
@@ -212,7 +213,8 @@ def run_engine(stop_event=None, activity=None):
                 logger.warning("Foreground process could not be verified; hotkey cancelled.")
                 continue
             omnibox = browser_omnibox_identity(target_window) if family == 'chromium' else None
-            if family is not None and omnibox is None:
+            realbox = browser_realbox_identity(target_window) if family == 'chromium' and omnibox is None else None
+            if family is not None and omnibox is None and realbox is None:
                 if ipc is None or router is None:
                     logger.warning("Adapter route unavailable (%s).", family)
                     continue
@@ -229,16 +231,19 @@ def run_engine(stop_event=None, activity=None):
             logger.debug("Conversion direction: %s", action)
             if omnibox is not None:
                 logger.info("Native browser address-field route (experimental).")
+            if realbox is not None:
+                logger.info("Native browser new-tab search route (experimental).")
             result = convert_selection(
                 source,
                 target,
                 copy_timeout=timing["copy_timeout"],
                 paste_delay=timing["paste_delay"],
                 expected_window=target_window,
-                allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"] if omnibox is None else False,
+                allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"] if omnibox is None and realbox is None else False,
                 animation_delay_ms=settings["animation"]["delay_ms"],
                 conversion_mode=settings["animation"]["mode"],
-                omnibox_identity=omnibox
+                omnibox_identity=omnibox,
+                realbox_identity=realbox
             )
 
             if result.status in INFORMATIONAL_STATUSES:

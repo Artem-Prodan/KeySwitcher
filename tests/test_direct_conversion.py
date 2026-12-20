@@ -870,3 +870,44 @@ def test_discord_uses_new_route_not_generic_range_selection(reader, mode):
     obj.character_range.assert_not_called()
     obj.select_character.assert_not_called()
     send.assert_not_called()
+
+
+@pytest.mark.parametrize('mode', ['animated', 'instant'])
+def test_realbox_uses_verified_navigation(reader, mode):
+    obj, element, send, _ = reader
+    identity = (7, (1, 2), (3, 4))
+    element.CurrentClassName = ''
+    element.CurrentControlType = 50003
+    with patch('services.direct_conversion.RealboxReader', return_value=obj), \
+         patch('services.direct_conversion.focused_identity', return_value=identity), \
+         patch('services.direct_conversion.window_executable', return_value='chrome.exe'), \
+         patch('services.direct_conversion.foreground_snapshot', return_value=(100, 7, 9, ('activity', 1))), \
+         patch('services.direct_conversion.convert_discord', return_value=('input_verified', 'Realbox verified')) as navigation:
+        result = try_direct_conversion('en', 'ru', 100, realbox_identity=identity, mode=mode)
+    assert result.status == 'input_verified'
+    assert navigation.call_args.kwargs['label'] == 'Realbox'
+    assert navigation.call_args.args[9] == mode
+    send.assert_not_called()
+
+
+def test_realbox_stale_identity_aborts_before_input(reader):
+    _, element, send, _ = reader
+    element.CurrentClassName = ''
+    element.CurrentControlType = 50003
+    with patch('services.direct_conversion.focused_identity', return_value=None), \
+         patch('services.direct_conversion.window_executable', return_value='chrome.exe'), \
+         patch('services.direct_conversion.foreground_snapshot', return_value=(100, 7, 9, ('activity', 1))):
+        with pytest.raises(UnsafeSelection, match='Realbox identity changed'):
+            try_direct_conversion('en', 'ru', 100, realbox_identity=(7, (1, 2), (3, 4)))
+    send.assert_not_called()
+
+
+def test_realbox_never_uses_clipboard_fallback():
+    with patch('services.conversion.win32gui.GetForegroundWindow', return_value=100), \
+         patch('services.conversion.try_direct_conversion', return_value=DirectOutcome('fallback', 'Unavailable')) as direct, \
+         patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', direct_enabled=False, allow_clipboard_fallback=True,
+                                   realbox_identity=(7, (1, 2), (3, 4)))
+    assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+    assert direct.call_args.kwargs['realbox_identity'] == (7, (1, 2), (3, 4))
+    clipboard.assert_not_called()

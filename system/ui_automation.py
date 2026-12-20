@@ -77,9 +77,12 @@ class SelectionReader:
                    for parent in self._parents(focus)):
             raise UnsafeSelection('Focused editor ancestry changed.')
 
+    def _allowed_control(self, element, focus):
+        return element.CurrentControlType in (EDIT_CONTROL, DOCUMENT_CONTROL)
+
     def _read_from(self, element, focus):
         self.validate_provider(focus, element)
-        if element.CurrentControlType not in (EDIT_CONTROL, DOCUMENT_CONTROL):
+        if not self._allowed_control(element, focus):
             raise UnsafeSelection('Focused control is not a text editor.')
         pattern = element.GetCurrentPattern(self.api.UIA_TextPatternId)
         if not pattern:
