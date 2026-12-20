@@ -105,3 +105,25 @@ test("zero delay preserves per-character editing and final verification", async 
     assert.equal(f.calls(), 6);
     assert.equal(f.value(), "привет");
 });
+
+test("instant converts multiline selection in one edit, ignoring delay", async () => {
+    const original = "A ghbdtn 😊\r\nvbh Z";
+    const f = fixture(original, 2, original.length-2);
+    assert.equal(await convertSelection(f.vscode, "en_to_ru", 150, {isCancellationRequested:false}, null, "instant"), "Selection converted and verified.");
+    assert.equal(f.value(), "A привет 😊\r\nмир Z");
+    assert.equal(f.calls(), 1);
+    assert.equal(await convertSelection(f.vscode, "ru_to_en", 150, {isCancellationRequested:false}, null, "instant"), "Selection converted and verified.");
+    assert.equal(f.value(), original);
+    assert.equal(f.calls(), 2);
+});
+test("instant revoked guard never edits", async () => {
+    const f = fixture("ghbdtn", 0, 6);
+    await convertSelection(f.vscode, "en_to_ru", 0, {isCancellationRequested:false}, async () => false, "instant");
+    assert.equal(f.calls(), 0);
+});
+test("instant rejected edit is never retried", async () => {
+    const f = fixture("ghbdtn", 0, 6, false);
+    await convertSelection(f.vscode, "en_to_ru", 0, {isCancellationRequested:false}, null, "instant");
+    assert.equal(f.calls(), 1);
+    assert.equal(f.value(), "ghbdtn");
+});

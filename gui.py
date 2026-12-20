@@ -68,9 +68,13 @@ class SettingsWindow:
             recorder = ttk.Button(panel, text="Record…", command=lambda a=action: self.record(a))
             recorder.grid(row=row, column=6, padx=4)
             self.editors.append(recorder)
-        ttk.Label(panel, text="Stop the engine before editing. Use Record to capture a shortcut. Closing the window hides it in the tray.", wraplength=420).grid(row=6, column=0, columnspan=7, sticky="w", pady=12)
+        self.instant_mode = tk.BooleanVar(value=self.settings["animation"]["mode"] == "instant")
+        mode_check = ttk.Checkbutton(panel, text="Instant conversion (supported editors)", variable=self.instant_mode)
+        mode_check.grid(row=6, column=0, columnspan=7, sticky="w", pady=(8, 0))
+        self.editors.append(mode_check)
+        ttk.Label(panel, text="Stop the engine before editing. Use Record to capture a shortcut. Closing the window hides it in the tray.", wraplength=420).grid(row=7, column=0, columnspan=7, sticky="w", pady=12)
         buttons = ttk.Frame(panel)
-        buttons.grid(row=7, column=0, columnspan=7, sticky="ew")
+        buttons.grid(row=8, column=0, columnspan=7, sticky="ew")
         self.save_button = ttk.Button(buttons, text="Save settings", command=self.save)
         self.save_button.pack(side="left", padx=(0, 8))
         self.start_button = ttk.Button(buttons, text="Start", command=self.start)
@@ -175,6 +179,7 @@ class SettingsWindow:
                     modifiers=[name for name, var in mods.items() if var.get()],
                     key=key.get().strip(),
                 )
+            candidate["animation"]["mode"] = "instant" if self.instant_mode.get() else "animated"
             validate_settings(candidate)
             save_settings(candidate)
         except (ValueError, TypeError, KeyError, OSError) as exc:

@@ -16,7 +16,8 @@ export function validRouteReply(value, op) {
     if (op === "route_poll" && value.status === "command") {
         const c = value.command;
         return c && typeof c.id === "string" && idPattern.test(c.id) && ["en_to_ru", "ru_to_en"].includes(c.direction) &&
-            Number.isInteger(c.delay_ms) && c.delay_ms >= 0 && c.delay_ms <= 150;
+            Number.isInteger(c.delay_ms) && c.delay_ms >= 0 && c.delay_ms <= 150 &&
+            ["animated", "instant"].includes(c.mode === undefined ? "animated" : c.mode);
     }
     return ({route_poll: ["idle"], route_guard: ["allowed", "cancelled"], route_finish: ["finished", "ignored"]}[op] || []).includes(value.status);
 }

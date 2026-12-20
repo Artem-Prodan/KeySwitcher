@@ -49,6 +49,9 @@ class State:
 
 
 class NativeEdit:
+    native_class = 'Edit'
+    allow_line_breaks = False
+
     def __init__(self, window, focus, uia_guard):
         self.window = window
         self.hwnd = int(focus.CurrentNativeWindowHandle or 0)
@@ -102,7 +105,7 @@ class NativeEdit:
             raise EditEligibilityError('native-not-child-style')
         if not u.GetClassNameW(self.hwnd, name, len(name)):
             raise EditEligibilityError('native-class-unavailable')
-        if name.value != 'Edit':
+        if name.value.casefold() != self.native_class.casefold():
             raise EditEligibilityError('native-class-mismatch')
         if not u.GetWindowThreadProcessId(self.hwnd, C.byref(pid)):
             raise EditEligibilityError('native-pid-unavailable')
@@ -134,7 +137,11 @@ class NativeEdit:
 
     def _message(self, message, wparam=0, lparam=0):
         result = C.c_size_t()
-        # Only system-defined messages below WM_USER; Windows marshals pointers.
+        # Pointer-bearing messages here are system-defined below WM_USER.
+        # RichEdit's EM_GETTEXTMODE is the sole additional, scalar-only query.
+        if message >= 0x0400 and (message != 0x045A or wparam or lparam
+                                  or self.native_class != 'RichEditD2DPT'):
+            raise EditError('Unsupported native message.')
         if not self.user.SendMessageTimeoutW(self.hwnd, message, wparam, lparam,
                                                0x0001 | 0x0002 | 0x0020, 250,
                                                C.byref(result)):
@@ -157,7 +164,8 @@ class NativeEdit:
         count = self._message(0x000D, len(buffer), C.addressof(buffer))  # WM_GETTEXT
         text = buffer.value
         if (count != units(text) or count != size or self._selection() != selection
-                or self._message(0x000E) != size or any(c in text for c in '\r\n\t')):
+                or self._message(0x000E) != size
+                or (not self.allow_line_breaks and any(c in text for c in '\r\n\t'))):
             raise EditError('Native Edit state could not be verified.')
         split_at(text, *selection)
         self.guard()
@@ -173,10 +181,28 @@ class NativeEdit:
         self._message(0x00C2, 1, C.addressof(buffer))  # EM_REPLACESEL, undo enabled.
 
 
-def convert_native_edit(editor, source, target, delay_ms, *, sleep=time.sleep):
+class NativeNotepadEdit(NativeEdit):
+    """Use only the focused, plain-text RichEdit window in verified Notepad."""
+
+    native_class = 'RichEditD2DPT'
+    allow_line_breaks = True
+
+    def guard(self):
+        super().guard()
+        # EM_GETTEXTMODE = WM_USER + 90; no cross-process pointers. Do not
+        # replace spans in rich-text mode: EM_REPLACESEL inherits first-char style.
+        if self._message(0x045A) & 3 != 1:  # TM_PLAINTEXT, not TM_RICHTEXT
+            raise EditEligibilityError('notepad-plain-text-mode-unverified')
+        if foreground_snapshot() != self.initial:
+            raise EditEligibilityError('foreground-or-input-changed-after-check')
+
+
+def convert_native_edit(editor, source, target, delay_ms, *, sleep=time.sleep, mode="animated"):
     """Return status/message; no retry or fallback after any uncertain operation."""
     submitted = 0
     try:
+        if mode not in ("animated", "instant"):
+            raise EditError("Invalid conversion mode.")
         initial = editor.state()
         prefix, selected, suffix = split_at(initial.text, initial.start, initial.end)
         if not selected:
@@ -191,6 +217,15 @@ def convert_native_edit(editor, source, target, delay_ms, *, sleep=time.sleep):
         steps = [(i, new) for i, (old, new) in enumerate(zip(selected, converted)) if old != new]
         if any(units(selected[i]) != units(new) or ord(new) < 32 or ord(new) == 127 for i, new in steps):
             raise EditError('Unsupported native replacement character.')
+        if mode == "instant":
+            if editor.state() != initial:
+                raise EditError("Native Edit selection changed before replacement.")
+            submitted += 1
+            editor.replace(converted)
+            caret = units(prefix + converted)
+            if editor.state() != State(prefix + converted + suffix, caret, caret):
+                raise EditError("Native Edit replacement not confirmed.")
+            return "input_verified", "Native Win32 Edit instant conversion verified by the editor."
         current = selected
         expected = initial
         for i, new in steps:

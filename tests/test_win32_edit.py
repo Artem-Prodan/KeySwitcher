@@ -236,3 +236,50 @@ def test_multiline_style_does_not_override_protection(native_api, bit):
     with pytest.raises(EditError):
         m.NativeEdit(100, focus, Mock())
     user.SendMessageTimeoutW.assert_not_called()
+
+def test_instant_edit_is_one_operation_and_preserves_surrounding_text():
+    editor = FakeEdit('😀 ghbdtn / 😀', 3, 9)
+    assert convert_native_edit(editor, 'en', 'ru', 150, mode='instant', sleep=Mock(side_effect=AssertionError))[0] == 'input_verified'
+    assert editor.writes == ['привет']
+    assert editor.current == State('😀 привет / 😀', 9, 9)
+
+
+def test_instant_timeout_never_retries():
+    editor = FakeEdit('ghbdtn')
+    editor.replace = Mock(side_effect=EditError('timeout'))
+    assert convert_native_edit(editor, 'en', 'ru', 0, mode='instant')[0] == 'input_failed'
+    editor.replace.assert_called_once_with('привет')
+
+
+def test_instant_selection_change_never_writes():
+    editor = FakeEdit('ghbdtn')
+    editor.state = Mock(side_effect=[State('ghbdtn', 0, 6), State('ghbdtn', 1, 6)])
+    assert convert_native_edit(editor, 'en', 'ru', 0, mode='instant')[0] == 'unsafe_selection'
+    assert not editor.writes
+
+
+@pytest.mark.parametrize('mode,allowed', [(1, True), (5, True), (2, False), (3, False), (0, False)])
+def test_notepad_native_plain_mode_is_required(native_api, mode, allowed):
+    import ctypes as C
+    m, user, _, focus = native_api
+    user.GetClassNameW.side_effect = lambda hwnd, buf, size: (setattr(buf, 'value', 'RichEditD2DPT') or 13)
+    def message(hwnd, msg, wparam, lparam, flags, timeout, result):
+        C.cast(result, C.POINTER(C.c_size_t))[0] = mode if msg == 0x045A else 0
+        return 1
+    user.SendMessageTimeoutW.side_effect = message
+    if allowed:
+        m.NativeNotepadEdit(100, focus, Mock())
+    else:
+        with pytest.raises(m.EditEligibilityError) as error:
+            m.NativeNotepadEdit(100, focus, Mock())
+        assert error.value.reason == 'notepad-plain-text-mode-unverified'
+    assert all(call.args[1] in (0x00D2, 0x045A) for call in user.SendMessageTimeoutW.call_args_list)
+
+
+def test_notepad_query_cannot_send_cross_process_pointer(native_api):
+    m, user, _, focus = native_api
+    native = m.NativeEdit(100, focus, Mock())
+    user.SendMessageTimeoutW.reset_mock()
+    with pytest.raises(EditError):
+        native._message(0x045A, 0, 123)
+    user.SendMessageTimeoutW.assert_not_called()

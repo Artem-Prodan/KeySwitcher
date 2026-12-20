@@ -252,6 +252,7 @@ def convert_selection(
     direct_enabled: bool = True,
     allow_clipboard_fallback: bool = False,
     animation_delay_ms: int = 0,
+    conversion_mode: str = "animated",
     omnibox_identity=None,
 ) -> ConversionResult:
 
@@ -263,6 +264,11 @@ def convert_selection(
 
     try:
         guard = None
+        if conversion_mode not in ("animated", "instant"):
+            raise UnsafeSelection("Invalid conversion mode.")
+        if conversion_mode == "instant":
+            direct_enabled = True
+            allow_clipboard_fallback = False
         if omnibox_identity is not None:
             # Never use the clipboard for the native browser toolbar.
             direct_enabled = True
@@ -279,6 +285,8 @@ def convert_selection(
                 return ConversionResult(ConversionStatus.WINDOW_CHANGED, "Active window changed.")
             expected_window = window
             direct_options = {'delay_ms': animation_delay_ms}
+            if conversion_mode == 'instant':
+                direct_options['mode'] = conversion_mode
             if omnibox_identity is not None:
                 direct_options['omnibox_identity'] = omnibox_identity
             outcome = try_direct_conversion(source_layout, target_layout, window, **direct_options)

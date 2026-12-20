@@ -32,7 +32,7 @@ def request(service, **changes):
 
 def test_shared_settings(running):
     assert running.server.server_address[0] == '127.0.0.1'
-    assert json.loads(request(running)) == {'version': 1, 'running': True, 'animation': {'delay_ms': 100}, 'enabled': {'en_to_ru': True, 'ru_to_en': False}}
+    assert json.loads(request(running)) == {'version': 1, 'running': True, 'animation': {'delay_ms': 100, 'mode': 'animated'}, 'enabled': {'en_to_ru': True, 'ru_to_en': False}}
 
 
 @pytest.mark.parametrize('changes', [{'token': 'wrong'}, {'version': 2}, {'op': 'edit'}, {'text': 'test'}, {'token': 'я'}])

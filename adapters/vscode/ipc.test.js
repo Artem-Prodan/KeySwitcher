@@ -47,3 +47,9 @@ test("routed IPC sends only validated metadata", async t => {
     assert.equal(await routeRequest("route_finish",client,id,"arbitrary text",file),null);
     assert.deepEqual(seen,[{version:1,token,op:"route_poll",family:"vscode",client},{version:1,token,op:"route_guard",family:"vscode",client,id},{version:1,token,op:"route_finish",family:"vscode",client,id,result:"verified"}]);
 });
+
+test("accepts instant settings and rejects unknown mode", async t => {
+    const instant = {...expected, animation:{delay_ms:150, mode:"instant"}};
+    assert.deepEqual(await requestSettings(await fixture(t,instant)), instant);
+    assert.equal(await requestSettings(await fixture(t,{...instant,animation:{delay_ms:150,mode:"invalid"}})), null);
+});

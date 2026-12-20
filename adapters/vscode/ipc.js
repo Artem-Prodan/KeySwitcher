@@ -14,6 +14,7 @@ function validDescriptor(value) {
 function validSettings(value) {
     return value && value.version === VERSION && value.running === true &&
         Number.isInteger(value.animation?.delay_ms) && value.animation.delay_ms >= 0 && value.animation.delay_ms <= 150 &&
+        ["animated", "instant"].includes(value.animation?.mode === undefined ? "animated" : value.animation.mode) &&
         typeof value.enabled?.en_to_ru === "boolean" && typeof value.enabled?.ru_to_en === "boolean";
 }
 function request(descriptor, fields, validate, timeout = 1000) {
@@ -64,7 +65,8 @@ function validRouteResponse(value, op) {
     if (op === "route_poll" && value.status === "command") {
         const c = value.command;
         return c && validId(c.id) && ["en_to_ru", "ru_to_en"].includes(c.direction) &&
-            Number.isInteger(c.delay_ms) && c.delay_ms >= 0 && c.delay_ms <= 150;
+            Number.isInteger(c.delay_ms) && c.delay_ms >= 0 && c.delay_ms <= 150 &&
+            ["animated", "instant"].includes(c.mode === undefined ? "animated" : c.mode);
     }
     return ({route_poll: ["idle"], route_guard: ["allowed", "cancelled"], route_finish: ["finished", "ignored"]}[op] || []).includes(value.status);
 }

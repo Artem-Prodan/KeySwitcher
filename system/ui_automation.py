@@ -228,8 +228,26 @@ class SelectionReader:
                 break
         raise UnsafeSelection("Exact character boundaries could not be verified.")
 
+    def verified_span(self, element, before, text, after):
+        """Find a non-empty single-line span using two verified character boundaries."""
+        if not text or len(text) > 256 or any(c in text for c in ('\r', '\n', '\t')):
+            raise UnsafeSelection('Unsupported text span.')
+        first = self.character_range(element, before, text[0], text[1:] + after)
+        last = self.character_range(element, before + text[:-1], text[-1], after)
+        candidate = first.text_range.Clone()
+        candidate.MoveEndpointByRange(1, last.text_range, 1)
+        if candidate.GetText(MAX_SELECTION_UNITS + 1) != text:
+            raise UnsafeSelection('Exact span boundaries could not be verified.')
+        readonly = candidate.GetAttributeValue(self.api.UIA_IsReadOnlyAttributeId)
+        if readonly is not False and not (type(readonly) is int and readonly == 0):
+            raise UnsafeSelection('Text span is not editable.')
+        selected = Selection(element, candidate, text)
+        if self.document_context(selected) != (before, after):
+            raise UnsafeSelection('Text span context could not be verified.')
+        return selected
+
     def select_character(self, selection, *, expected_context=None):
-        """Select only the verified character; never type over an unknown range."""
+        """Select only a verified range; never type over an unknown range."""
         selection.text_range.Select()
         self.revalidate(selection, expected_context=expected_context)
 

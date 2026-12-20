@@ -2,7 +2,7 @@
   "name": "keyswitcher-editor",
   "displayName": "KeySwitcher Editor Adapter",
   "description": "Convert a single selected text range without using the clipboard.",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "publisher": "keyswitcher-local",
   "engines": {
     "vscode": "^1.85.0"

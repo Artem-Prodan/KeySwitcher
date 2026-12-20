@@ -35,7 +35,7 @@ function activate(context) {
                 if (!await guard() || !same(state)) return;
                 const outcome = await vscode.window.withProgress({location: vscode.ProgressLocation.Notification, title: "KeySwitcher", cancellable: true}, async (_, token) => {
                     if (!same(state)) return "Stopped before editing.";
-                    return convertSelection(vscode, command.direction, command.delay_ms, token, guard);
+                    return convertSelection(vscode, command.direction, command.delay_ms, token, guard, command.mode ?? "animated");
                 });
                 result = outcome === "Selection converted and verified." ? "verified" : "stopped";
                 vscode.window.setStatusBarMessage(`KeySwitcher (Global): ${outcome}`, 4000);
@@ -52,7 +52,7 @@ function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand("keyswitcher.connectionStatus", async () => {
         const shared = await desktopSettings();
         vscode.window.showInformationMessage(shared
-            ? `KeySwitcher: Desktop connected; delay ${shared.animation.delay_ms} ms.`
+            ? `KeySwitcher: Desktop connected; mode ${shared.animation.mode ?? "animated"}; delay ${shared.animation.delay_ms} ms.`
             : "KeySwitcher: Desktop disconnected; standalone settings are active.");
     }));
     for (const [command, direction] of [
@@ -76,7 +76,8 @@ function activate(context) {
                 }
                 const delay = shared ? shared.animation.delay_ms : vscode.workspace.getConfiguration("keyswitcher").get("animationDelayMs", 25);
                 const mode = shared ? "Desktop" : "Standalone";
-                const result = await vscode.window.withProgress({location: vscode.ProgressLocation.Notification, title: "KeySwitcher", cancellable: true}, (_, token) => convertSelection(vscode, direction, delay, token));
+                const conversionMode = shared ? (shared.animation.mode ?? "animated") : "animated";
+                const result = await vscode.window.withProgress({location: vscode.ProgressLocation.Notification, title: "KeySwitcher", cancellable: true}, (_, token) => convertSelection(vscode, direction, delay, token, null, conversionMode));
                 vscode.window.setStatusBarMessage(`KeySwitcher (${mode}): ${result}`, 4000);
             } catch (_) {
                 vscode.window.showWarningMessage("KeySwitcher: operation could not be verified. Inspect the document; do not retry automatically.");

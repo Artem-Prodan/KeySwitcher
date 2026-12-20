@@ -44,7 +44,10 @@ def valid_route_request(request, *, authenticated=False):
 
 
 class ConversionRouter:
-    def __init__(self, snapshot, enabled, delay_ms, clock=time.monotonic):
+    def __init__(self, snapshot, enabled, delay_ms, clock=time.monotonic, *, mode="animated"):
+        if mode not in ("animated", "instant"):
+            raise ValueError("Invalid conversion mode.")
+        self.mode = mode
         self.snapshot = snapshot
         self.enabled = dict(enabled)
         self.delay_ms = delay_ms
@@ -112,7 +115,7 @@ class ConversionRouter:
                 job['client'] = client
                 job['deadline'] = self.clock() + LEASE_TTL
                 self.log.info('Adapter route claimed (%s).', family)
-                return {**response('command'), 'command': {'id': job['id'], 'direction': job['direction'], 'delay_ms': self.delay_ms}}
+                return {**response('command'), 'command': {'id': job['id'], 'direction': job['direction'], 'delay_ms': self.delay_ms, 'mode': self.mode}}
             owns = (job is not None and job['family'] == family and job['client'] == client
                     and job['id'] == request['id'])
             if not owns:

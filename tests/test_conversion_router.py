@@ -187,3 +187,8 @@ def test_old_chromium_route_without_pid_rejected(route):
     request = req('route_poll', family='chromium'); del request['browser_pid']
     assert router.handle(request)['status'] == 'invalid-request'
     assert router.handle(req('route_poll', family='chromium'))['status'] == 'command'
+
+def test_instant_mode_is_transmitted_to_route():
+    router = ConversionRouter(lambda family: TARGET, {'en_to_ru': True}, 150, mode='instant')
+    assert router.publish('chromium', 'en_to_ru', TARGET)
+    assert router.handle(req('route_poll', family='chromium'))['command']['mode'] == 'instant'

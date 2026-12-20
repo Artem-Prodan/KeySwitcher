@@ -36,3 +36,9 @@ test('unavailable and malformed responses fail closed', async () => {
     c=new NativeRouteChannel(f.runtime,client);
     assert.equal(await c.request('route_poll'),null); assert.equal(c.port,null);
 });
+
+test('instant route mode accepted; unknown mode rejected', () => {
+    const instant = {...command, command:{...command.command, mode:'instant'}};
+    assert.equal(validRouteReply(instant, 'route_poll'), true);
+    assert.equal(validRouteReply({...instant,command:{...instant.command,mode:'unknown'}}, 'route_poll'), false);
+});

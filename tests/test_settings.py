@@ -161,3 +161,20 @@ def test_invalid_animation_delay(config, value):
     config["animation"]["delay_ms"] = value
     with pytest.raises(ValueError, match="Invalid animation"):
         settings.validate_settings(config)
+
+@pytest.mark.parametrize("mode", ["animated", "instant"])
+def test_conversion_mode(config, mode):
+    config["animation"]["mode"] = mode
+    settings.validate_settings(config)
+
+
+def test_invalid_conversion_mode(config):
+    config["animation"]["mode"] = "fast"
+    with pytest.raises(ValueError, match="Invalid conversion mode"):
+        settings.validate_settings(config)
+
+
+def test_legacy_animation_defaults_to_animated(config_path, config):
+    del config["animation"]["mode"]
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert settings.load_settings()["animation"]["mode"] == "animated"

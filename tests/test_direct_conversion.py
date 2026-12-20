@@ -30,14 +30,15 @@ def reader():
         current['character'] = character
 
     def apply_input(events):
-        char = chr(events[0].ki.wScan)
+        text = "".join(chr(event.ki.wScan) for event in events[::2])
         selection = current['character']
-        prefix = selection.prefix + char
+        prefix = selection.prefix + text
         obj.document_text.return_value = prefix + selection.suffix
         obj.caret_prefix.return_value = prefix
         return len(events)
 
     obj.character_range.side_effect = find_character
+    obj.verified_span.side_effect = find_character
     obj.select_character.side_effect = select_character
     with patch('services.direct_conversion.SelectionReader.create', return_value=obj), \
          patch('services.direct_conversion.win32gui.GetForegroundWindow', return_value=100), \
@@ -618,3 +619,238 @@ def test_explorer_rename_rejects_non_edit_native_class(reader):
     run.assert_not_called()
     obj.read.assert_not_called()
     send.assert_not_called()
+
+@pytest.mark.parametrize('control_class, executable, omnibox', [
+    ('class Ui::InputField::Inner', 'telegram.exe', False),
+    ('RichEditBox', 'searchhost.exe', False),
+    ('TextBox', 'explorer.exe', False),
+    ('OmniboxViewViews', 'chrome.exe', True),
+])
+def test_instant_uia_single_batch(reader, control_class, executable, omnibox):
+    obj, element, send, ack = reader
+    element.CurrentClassName = control_class
+    element.CurrentControlType = 50004
+    element.GetRuntimeId = lambda: (1, 2)
+    send.side_effect = None
+    options = {'omnibox_identity': (1, 2)} if omnibox else {}
+    with patch('services.direct_conversion.window_executable', return_value=executable):
+        outcome = try_direct_conversion('en', 'ru', 100, mode='instant', delay_ms=150, **options)
+    assert outcome.status == 'input_verified'
+    send.assert_called_once()
+    assert len(send.call_args.args[0]) == 12
+    obj.select_character.assert_not_called()
+    obj.revalidate.assert_called_once()
+    ack.assert_called_once()
+    assert ack.call_args.args[-2:] == ('before привет after', 'before привет')
+
+
+@pytest.mark.parametrize('mode', ['instant', 'animated'])
+@pytest.mark.parametrize('source,target,text,expected', [
+    ('en', 'ru', 'ghbdtn\n\nghbdtn', 'привет\n\nпривет'),
+    ('ru', 'en', 'привет\n\nпривет', 'ghbdtn\n\nghbdtn'),
+])
+def test_telegram_multiline_preserves_line_breaks(reader, mode, source, target, text, expected):
+    obj, element, send, ack = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    obj.read.return_value.text = text
+    obj.document_text.return_value = 'before ' + text + ' after'
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), \
+         patch('services.direct_conversion.time.sleep') as delay:
+        outcome = try_direct_conversion(source, target, 100, mode=mode, delay_ms=150)
+    assert outcome.status == 'input_verified'
+    assert obj.document_text.return_value == 'before ' + expected + ' after'
+    assert send.call_count == ack.call_count == (2 if mode == 'instant' else 12)
+    assert all(len(call.args[0]) == (12 if mode == 'instant' else 2) for call in send.call_args_list)
+    assert all(event.ki.wScan not in (9, 10, 13) for call in send.call_args_list for event in call.args[0])
+    assert delay.call_count == (0 if mode == 'instant' else 12)
+
+
+def test_instant_uia_unverified_no_retry(reader):
+    obj, element, send, ack = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    send.side_effect = None
+    ack.side_effect = InputVerificationError('not acknowledged')
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), \
+         pytest.raises(InputVerificationError):
+        try_direct_conversion('en', 'ru', 100, mode='instant')
+    send.assert_called_once()
+
+
+def test_instant_uia_unexposed_no_fallback(reader):
+    obj, element, send, ack = reader
+    element.CurrentClassName = 'native-edit-context'
+    obj.read.side_effect = SelectionUnavailable()
+    assert try_direct_conversion('en', 'ru', 100, mode='instant').status == 'direct_unavailable'
+    send.assert_not_called()
+
+
+def test_instant_native_mode_is_forwarded(reader):
+    obj, element, send, _ = reader
+    element.CurrentClassName = 'Edit'
+    with patch('services.direct_conversion.NativeEdit') as native, \
+         patch('services.direct_conversion.convert_native_edit', return_value=('input_verified', 'Verified.')) as run:
+        assert try_direct_conversion('en', 'ru', 100, mode='instant').status == 'input_verified'
+        run.assert_called_once_with(native.return_value, 'en', 'ru', 0, mode='instant')
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize('source,target,text,expected', [
+    ('en', 'ru', 'original text text', 'щкшпштфд еуче еуче'),
+    ('ru', 'en', 'щкшпштфд еуче еуче', 'original text text'),
+    ('en', 'ru', 'ghbdtn\n\nvbh', 'привет\n\nмир'),
+])
+@pytest.mark.parametrize('allow_fallback', [False, True])
+@pytest.mark.parametrize('delay_ms', [0, 150])
+def test_notepad_instant_uses_verified_zero_delay(reader, source, target, text, expected, allow_fallback, delay_ms):
+    obj, element, send, ack = reader
+    obj.read.return_value.text = text
+    obj.document_text.return_value = 'before ' + text + ' after'
+    with patch('services.conversion.perform_conversion') as clipboard, \
+         patch('services.direct_conversion.time.sleep') as delay:
+        result = convert_selection(source, target, conversion_mode='instant',
+                                   animation_delay_ms=delay_ms,
+                                   allow_clipboard_fallback=allow_fallback)
+    assert result.status == ConversionStatus.INPUT_VERIFIED
+    assert obj.document_text.return_value == 'before ' + expected + ' after'
+    changed = sum(a != b for a, b in zip(text, expected))
+    assert send.call_count == obj.select_character.call_count == ack.call_count == changed
+    assert all(len(call.args[0]) == 2 for call in send.call_args_list)
+    delay.assert_not_called()
+    clipboard.assert_not_called()
+
+
+def test_notepad_instant_failed_ack_never_retries(reader):
+    obj, _, send, ack = reader
+    ack.side_effect = InputVerificationError('not acknowledged')
+    with patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', conversion_mode='instant',
+                                   allow_clipboard_fallback=True)
+    assert result.status == ConversionStatus.INPUT_FAILED
+    assert obj.document_text.return_value == 'before пhbdtn after'
+    send.assert_called_once()
+    ack.assert_called_once()
+    clipboard.assert_not_called()
+
+
+def test_notepad_instant_unavailable_selection_never_falls_back(reader):
+    obj, _, send, ack = reader
+    obj.read.side_effect = SelectionUnavailable()
+    with patch('services.conversion.perform_conversion') as clipboard:
+        result = convert_selection('en', 'ru', conversion_mode='instant',
+                                   allow_clipboard_fallback=True)
+    assert result.status == ConversionStatus.DIRECT_UNAVAILABLE
+    send.assert_not_called()
+    clipboard.assert_not_called()
+
+
+def test_telegram_multiline_span_preflight_failure_does_not_write(reader):
+    obj, element, send, ack = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    obj.read.return_value.text = 'ghbdtn\n\nghbdtn'
+    obj.document_text.return_value = 'before ghbdtn\n\nghbdtn after'
+    first = SimpleNamespace(element=element, text='ghbdtn')
+    obj.verified_span.side_effect = [first, UnsafeSelection('Bad span')]
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), pytest.raises(UnsafeSelection):
+        try_direct_conversion('en', 'ru', 100, mode='instant')
+    send.assert_not_called()
+    obj.select_character.assert_not_called()
+    ack.assert_not_called()
+
+
+def test_telegram_multiline_failed_ack_stops_without_retry(reader):
+    obj, element, send, ack = reader
+    element.CurrentClassName = 'class Ui::InputField::Inner'
+    element.CurrentControlType = 50004
+    obj.read.return_value.text = 'ghbdtn\n\nghbdtn'
+    obj.document_text.return_value = 'before ghbdtn\n\nghbdtn after'
+    ack.side_effect = InputVerificationError('not acknowledged')
+    with patch('services.direct_conversion.window_executable', return_value='telegram.exe'), pytest.raises(InputVerificationError):
+        try_direct_conversion('en', 'ru', 100, mode='instant')
+    send.assert_called_once()
+    assert obj.document_text.return_value == 'before привет\n\nghbdtn after'
+
+
+def _notepad_native_fixture(reader, text, prefix='before ', suffix=' after'):
+    from system.win32_edit import State, split_at, units
+    from system.unicode_input import normalize_line_endings
+    obj, _, _, _ = reader
+    obj.read.return_value.text = text
+    obj.document_context.return_value = (prefix, suffix)
+    obj.document_text.return_value = normalize_line_endings(prefix + text + suffix)
+    editor = Mock()
+    current = State(prefix + text + suffix, units(prefix), units(prefix + text))
+    editor.state.side_effect = lambda: current
+    def select(start, end):
+        nonlocal current
+        current = State(current.text, start, end)
+    def replace(value):
+        nonlocal current
+        left, _, right = split_at(current.text, current.start, current.end)
+        caret = units(left + value)
+        current = State(left + value + right, caret, caret)
+        obj.document_text.return_value = normalize_line_endings(current.text)
+        obj.caret_prefix.return_value = normalize_line_endings(left + value)
+    editor.select.side_effect = select
+    editor.replace.side_effect = replace
+    return editor
+
+
+@pytest.mark.parametrize('text,source,target,expected,writes', [
+    ('original text text', 'en', 'ru', 'щкшпштфд еуче еуче', ['щкшпштфд еуче еуче']),
+    ('щкшпштфд еуче еуче', 'ru', 'en', 'original text text', ['original text text']),
+    ('ghbdtn\r\n\r\nvbh', 'en', 'ru', 'привет\n\nмир', ['привет', 'мир']),
+    ('привет\n\nмир', 'ru', 'en', 'ghbdtn\n\nvbh', ['ghbdtn', 'vbh']),
+])
+def test_notepad_native_instant_replaces_verified_spans(reader, text, source, target, expected, writes):
+    obj, _, send, ack = reader
+    editor = _notepad_native_fixture(reader, text)
+    with patch('services.direct_conversion.window_executable', return_value='notepad.exe'), \
+         patch('services.direct_conversion.NativeNotepadEdit', return_value=editor), \
+         patch('services.direct_conversion.time.sleep') as delay:
+        outcome = try_direct_conversion(source, target, 100, mode='instant', delay_ms=150)
+    assert outcome.status == 'input_verified'
+    assert obj.document_text.return_value == 'before ' + expected + ' after'
+    assert [call.args[0] for call in editor.replace.call_args_list] == writes
+    assert ack.call_count == len(writes)
+    send.assert_not_called()
+    delay.assert_not_called()
+
+
+def test_notepad_native_probe_mismatch_uses_existing_safe_path(reader):
+    from system.win32_edit import State
+    obj, _, send, _ = reader
+    editor = _notepad_native_fixture(reader, 'ghbdtn')
+    editor.state.side_effect = None
+    editor.state.return_value = State('different ghbdtn after', 10, 16)
+    with patch('services.direct_conversion.window_executable', return_value='notepad.exe'), \
+         patch('services.direct_conversion.NativeNotepadEdit', return_value=editor):
+        assert try_direct_conversion('en', 'ru', 100, mode='instant').status == 'input_verified'
+    editor.replace.assert_not_called()
+    editor.select.assert_not_called()
+    assert send.call_count == 6
+    assert obj.document_text.return_value == 'before привет after'
+
+
+def test_notepad_native_failed_write_never_retries_or_uses_unicode(reader):
+    from system.win32_edit import EditError
+    _, _, send, ack = reader
+    editor = _notepad_native_fixture(reader, 'ghbdtn')
+    editor.replace.side_effect = EditError('timeout')
+    with patch('services.direct_conversion.window_executable', return_value='notepad.exe'), \
+         patch('services.direct_conversion.NativeNotepadEdit', return_value=editor), \
+         pytest.raises(InputVerificationError):
+        try_direct_conversion('en', 'ru', 100, mode='instant')
+    editor.replace.assert_called_once()
+    send.assert_not_called()
+    ack.assert_not_called()
+
+
+def test_notepad_native_animated_route_unchanged(reader):
+    _, _, send, _ = reader
+    with patch('services.direct_conversion.NativeNotepadEdit') as native:
+        assert try_direct_conversion('en', 'ru', 100, mode='animated').status == 'input_verified'
+    native.assert_not_called()
+    assert send.call_count == 6

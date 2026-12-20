@@ -203,3 +203,21 @@ def test_select_character_checks_full_expected_context():
         reader.select_character(selection, expected_context=('before', 'after'))
     selection.text_range.Select.assert_called_once()
     reader.revalidate.assert_called_once_with(selection, expected_context=('before', 'after'))
+
+
+@pytest.mark.parametrize('before,text,after', [('A\n\n', 'ghbdtn', ' Z'), ('abc ', 'abc', ' abc'), ('', 'word', '')])
+def test_verified_span_preserves_exact_context(before, text, after):
+    reader = SelectionReader(Mock(), SimpleNamespace(UIA_IsReadOnlyAttributeId=1))
+    raw = (before+text+after).replace('\n', '\r\n')
+    reader.document_range = Mock(side_effect=lambda element: FakeTextRange(raw))
+    span = reader.verified_span(object(), before, text, after)
+    assert span.text == text
+    assert reader.document_context(span) == (before, after)
+
+
+def test_verified_span_rejects_control_character():
+    reader = SelectionReader(Mock(), SimpleNamespace(UIA_IsReadOnlyAttributeId=1))
+    reader.document_range = Mock()
+    with pytest.raises(UnsafeSelection):
+        reader.verified_span(object(), '', 'gh\nb', '')
+    reader.document_range.assert_not_called()

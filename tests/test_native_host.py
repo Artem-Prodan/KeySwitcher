@@ -78,3 +78,12 @@ def test_settings_browser_binding_status():
         assert serve(io.BytesIO(struct.pack('<I', len(body)) + body), destination,
                      getter=lambda:settings, binding_getter=lambda:bound)
         assert json.loads(destination.getvalue()[4:]) == {'version':1,'status':'connected','settings':settings,'browser_bound':bound}
+
+def test_instant_settings_roundtrip(tmp_path):
+    settings = {'animation': {'delay_ms': 80, 'mode': 'instant'}, 'hotkeys': {
+        'en_to_ru': {'enabled': True}, 'ru_to_en': {'enabled': True}}}
+    service = LocalIPC(settings, tmp_path / 'ipc.json').start()
+    try:
+        assert read_settings(service.path)['animation']['mode'] == 'instant'
+    finally:
+        service.close()

@@ -41,12 +41,13 @@ def read_settings(path=None):
     value = _exchange({'version': 1, 'op': 'settings'}, path)
     try:
         delay = value['animation']['delay_ms']
+        mode = value['animation'].get('mode', 'animated')
         enabled = value['enabled']
         if (type(value['version']) is not int or value['version'] != 1 or value['running'] is not True or
-                type(delay) is not int or not 0 <= delay <= 150 or
+                type(delay) is not int or not 0 <= delay <= 150 or mode not in ('animated', 'instant') or
                 any(type(enabled[d]) is not bool for d in ('en_to_ru', 'ru_to_en'))):
             return None
-        return {'version': 1, 'running': True, 'animation': {'delay_ms': delay},
+        return {'version': 1, 'running': True, 'animation': {'delay_ms': delay, 'mode': mode},
                 'enabled': {d: enabled[d] for d in ('en_to_ru', 'ru_to_en')}}
     except (TypeError, KeyError):
         return None
@@ -82,7 +83,8 @@ def valid_route_reply(request, value):
     if op == 'route_poll' and status == 'command':
         command = value.get('command')
         return (set(value) == {'version', 'status', 'command'} and isinstance(command, dict)
-                and set(command) == {'id', 'direction', 'delay_ms'} and _route_id(command['id'])
+                and set(command) in ({'id', 'direction', 'delay_ms'}, {'id', 'direction', 'delay_ms', 'mode'})
+                and command.get('mode', 'animated') in ('animated', 'instant') and _route_id(command['id'])
                 and command['direction'] in ('en_to_ru', 'ru_to_en')
                 and type(command['delay_ms']) is int and 0 <= command['delay_ms'] <= 150)
     statuses = {'route_poll': ('idle',), 'route_guard': ('allowed', 'cancelled'),

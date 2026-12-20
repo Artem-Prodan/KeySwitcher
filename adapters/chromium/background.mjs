@@ -5,6 +5,7 @@ import { convertActiveField } from "./convert-field.mjs";
 const busy = new Set();
 const messages = {
     "verified-dom": "Field updated and verified locally.",
+    "instant-unsupported": "Instant conversion is not yet supported for this field; select Animated mode.",
     "unsupported": "Unsupported or protected field.",
     "no-selection": "Select text first.",
     "unchanged": "Text is unchanged.",
@@ -29,11 +30,12 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
             status = "direction-disabled"; return;
         }
         const delayMs = desktop.status === "connected" ? desktop.settings.animation.delay_ms : (local.delayMs ?? 25);
+        const mode = desktop.status === "connected" ? (desktop.settings.animation.mode ?? "animated") : "animated";
         const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         const window = await chrome.windows.get(current?.windowId ?? active.windowId);
         if (current?.id !== id || !window.focused) {status = "changed"; return;}
         const results = await chrome.scripting.executeScript({
-            target: { tabId: id }, func: convertActiveField, args: [layouts[command], delayMs],
+            target: { tabId: id }, func: convertActiveField, args: [layouts[command], delayMs, null, mode],
         });
         status = results[0]?.result ?? "error";
     } catch (_) {
@@ -48,7 +50,8 @@ async function reportStatus(id, status) {
         try {
             await chrome.action.setBadgeText({ tabId: id, text: status === "verified-dom" ? "OK" : "!" });
             const diagnostic = typeof status === "string" && /^unverified:(?:command|interrupted|focus-or-eligibility|text|structure(?:-tree|-content|-class|-data(?:\[[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)(?:;[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)){0,3}\])?|-style|-attributes)?|caret)(?:,(?:command|interrupted|focus-or-eligibility|text|structure(?:-tree|-content|-class|-data(?:\[[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)(?:;[a-z][a-z0-9-]{0,31}\.data-[a-z0-9_-]{1,48}\.(?:added|removed|changed)){0,3}\])?|-style|-attributes)?|caret))*$/.test(status);
-            const message = diagnostic ? "Edit not verified (" + status.slice(11) + "); inspect the field before retrying." : (messages[status] || messages.error);
+            const changedDiagnostic = typeof status === "string" && /^changed:(?:before-select|before-write)-(?:interrupted|focus-or-eligibility|text|structure|selection|guard|range)$/.test(status);
+            const message = changedDiagnostic ? "Conversion stopped (" + status.slice(8) + "); inspect the field before retrying." : diagnostic ? "Edit not verified (" + status.slice(11) + "); inspect the field before retrying." : (messages[status] || messages.error);
             await chrome.action.setTitle({ tabId: id, title: "KeySwitcher: " + message });
         } catch (_) { /* Tab may have closed. */ }
 }
@@ -103,7 +106,7 @@ async function pollRoute() {
         if ((await channel.request("route_guard", command.id))?.status !== "allowed" || !sameTab(target, await eligibleTab())) return;
         const result = await chrome.scripting.executeScript({
             target: {tabId: target.id, frameIds: [0]}, func: convertActiveField,
-            args: [layouts[command.direction], command.delay_ms, command.id],
+            args: [layouts[command.direction], command.delay_ms, command.id, command.mode ?? "animated"],
         });
         status = result[0]?.result ?? "error";
     } catch (_) { status = "error"; }

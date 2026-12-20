@@ -10,7 +10,10 @@ import win32gui
 from core.converter import convert_text
 from system.editor_profiles import candidate_profile, experimental_profile
 from system.foreground_route import window_executable
-from system.win32_edit import EditEligibilityError, NativeEdit, convert_native_edit
+from system.win32_edit import (
+    EditEligibilityError, NativeEdit, NativeNotepadEdit, State, split_at, units,
+    convert_native_edit,
+)
 from system.ui_automation import SelectionReader, SelectionUnavailable, NoSelection, UnsafeSelection
 from system.unicode_input import (
     build_unicode_inputs, send_unicode_inputs, normalize_line_endings,
@@ -79,17 +82,178 @@ class DirectTiming:
             )
 
 
-def try_direct_conversion(source, target, window, *, delay_ms=0, omnibox_identity=None):
+def _telegram_instant_multiline(reader, selection, guard, before, after, original, converted, timing):
+    """Replace verified changed spans without typing line breaks or untouched characters."""
+    if len(original) > 256:
+        raise UnsafeSelection('Experimental selection exceeds 256 characters.')
+    element = selection.element
+    # Build all input batches and verify all boundaries before the first write.
+    runs = []
+    index = 0
+    while index < len(original):
+        if original[index] == converted[index]:
+            index += 1
+            continue
+        start = index
+        while index < len(original) and original[index] != converted[index]:
+            index += 1
+        try:
+            events = build_unicode_inputs(converted[start:index])
+        except ValueError as error:
+            raise UnsafeSelection('Selection is outside direct input limits.') from error
+        guard()
+        reader.verified_span(element, before + original[:start], original[start:index], original[index:] + after)
+        runs.append((start, index, events))
+    reader.revalidate(selection, expected_context=(before, after))
+    guard()
+    current = original
+    previous_caret = None
+    for start, end, events in runs:
+        try:
+            guard()
+            if previous_caret is not None and reader.caret_prefix(element) != previous_caret:
+                raise UnsafeSelection('Caret moved during conversion.')
+            prefix, suffix = before + current[:start], current[end:] + after
+            span = reader.verified_span(element, prefix, current[start:end], suffix)
+            guard()
+            if previous_caret is None:
+                reader.revalidate(selection, expected_context=(before, after))
+            elif reader.caret_prefix(element) != previous_caret:
+                raise UnsafeSelection('Caret moved before span selection.')
+            reader.select_character(span, expected_context=(prefix, suffix))
+            guard()
+            with timing.phase('submit'):
+                timing.submitted += 1
+                send_unicode_inputs(events)
+            current = current[:start] + converted[start:end] + current[end:]
+            previous_caret = prefix + converted[start:end]
+            with timing.phase('ack'):
+                wait_for_edit(reader, element, guard, before + current + after, previous_caret)
+            timing.completed += 1
+        except Exception as error:
+            if timing.submitted == 0 and isinstance(error, UnsafeSelection):
+                raise
+            raise InputVerificationError('Instant Telegram span could not be verified; check the document. Do not retry automatically.') from error
+    return DirectOutcome('input_verified', 'Instant Telegram spans verified by the editor.')
+
+
+def _try_notepad_native(reader, selection, guard, window, focus, before, after,
+                        source, target, timing):
+    """Choose a native RichEdit route only after independent, read-only checks.
+
+    None means no native editing was attempted and the original UIA selection
+    is still valid. Never use the Unicode fallback after a native edit attempt.
+    """
+    logger = logging.getLogger('keyswitcher')
+    element = selection.element
+    try:
+        if window_executable(window) != 'notepad.exe':
+            return None
+        editor = NativeNotepadEdit(window, focus, guard)
+        initial = editor.state()
+        prefix, original, suffix = split_at(initial.text, initial.start, initial.end)
+        if tuple(map(normalize_line_endings, (prefix, original, suffix))) != (
+                before, normalize_line_endings(selection.text), after):
+            raise UnsafeSelection('Native and UIA selection contexts differ.')
+        converted = convert_text(original, source, target)
+        if not original or len(original) > 256 or len(original) != len(converted):
+            raise UnsafeSelection('Native Notepad selection outside limits.')
+        if units(original) != units(converted):
+            raise UnsafeSelection('Native Notepad replacement changes offsets.')
+        # A plain single-line selection can be replaced once. For multiline
+        # selections leave CR/LF, tabs and untouched characters in place.
+        if not any(c in original for c in '\r\n\t'):
+            runs = [(0, len(original))]
+        else:
+            runs = []
+            i = 0
+            while i < len(original):
+                if original[i] == converted[i]:
+                    i += 1
+                    continue
+                start = i
+                while i < len(original) and original[i] != converted[i]:
+                    i += 1
+                runs.append((start, i))
+        for start, end in runs:
+            replacement = converted[start:end]
+            # Reuse the Unicode input validator for control-character/length
+            # constraints, but never send its generated keyboard events.
+            build_unicode_inputs(replacement)
+            if units(original[start:end]) != units(replacement):
+                raise UnsafeSelection('Native Notepad span changes offsets.')
+            if (start, end) != (0, len(original)):
+                reader.verified_span(element, normalize_line_endings(prefix + original[:start]),
+                                     original[start:end], normalize_line_endings(original[end:] + suffix))
+        reader.revalidate(selection, expected_context=(before, after))
+        if editor.state() != initial:
+            raise UnsafeSelection('Native Notepad selection changed.')
+    except Exception as error:
+        # Read-only probe failed. Re-prove the original selection before the
+        # existing zero-delay strategy can run; do not mask a changed document.
+        guard()
+        reader.revalidate(selection, expected_context=(before, after))
+        logger.debug('Native Notepad Instant unavailable (%s); no native edit attempted.',
+                     error.reason if isinstance(error, EditEligibilityError) else type(error).__name__)
+        return None
+
+    logger.info('Instant requested: Notepad uses verified native RichEdit replacement.')
+    current, expected_state = original, initial
+    for start, end in runs:
+        try:
+            guard()
+            if editor.state() != expected_state:
+                raise UnsafeSelection('Native Notepad state changed.')
+            left, right = prefix + current[:start], current[end:] + suffix
+            selected = current[start:end]
+            a, b = units(left), units(left + selected)
+            chosen = State(prefix + current + suffix, a, b)
+            if expected_state != chosen:
+                span = reader.verified_span(element, normalize_line_endings(left), selected,
+                                            normalize_line_endings(right))
+                editor.select(a, b)
+            else:
+                # No selection mutation for a whole single-line selection.
+                span = selection
+            if editor.state() != chosen:
+                raise UnsafeSelection('Native Notepad span selection changed.')
+            reader.revalidate(span, expected_context=(normalize_line_endings(left),
+                                                     normalize_line_endings(right)))
+            if editor.state() != chosen:
+                raise UnsafeSelection('Native Notepad selection changed before replacement.')
+            replacement = converted[start:end]
+            timing.submitted += 1
+            editor.replace(replacement)
+            current = current[:start] + replacement + current[end:]
+            caret = units(left + replacement)
+            expected_state = State(prefix + current + suffix, caret, caret)
+            wait_for_edit(reader, element, guard, normalize_line_endings(expected_state.text),
+                          normalize_line_endings(left + replacement))
+            if editor.state() != expected_state:
+                raise UnsafeSelection('Native Notepad replacement not confirmed.')
+            timing.completed += 1
+        except Exception as error:
+            # Even an uncertain native selection or write must not trigger the
+            # old route. A timeout does not mean that a write did not happen.
+            if timing.submitted == 0:
+                raise UnsafeSelection('Native Notepad selection could not be verified; no replacement submitted.') from error
+            raise InputVerificationError('Native Notepad replacement could not be verified; check the document. Do not retry automatically.') from error
+    return DirectOutcome('input_verified', 'Native Notepad Instant replacement verified by the editor.')
+
+
+def try_direct_conversion(source, target, window, *, delay_ms=0, omnibox_identity=None, mode="animated"):
     timing = DirectTiming()
     status = "aborted"
     try:
-        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing, omnibox_identity=omnibox_identity)
+        result = _try_direct_conversion(source, target, window, delay_ms=delay_ms, timing=timing, omnibox_identity=omnibox_identity, mode=mode)
         status = result.status
         return result
     finally:
         timing.report(status)
 
-def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_identity=None):
+def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_identity=None, mode="animated"):
+    if mode not in ("animated", "instant"):
+        raise ValueError("Invalid conversion mode.")
     if type(delay_ms) is not int or not 0 <= delay_ms <= 150:
         raise ValueError("Invalid animation delay.")
     with timing.phase("prepare"):
@@ -153,13 +317,15 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
                 return DirectOutcome('direct_unavailable',
                     'Native Win32 Edit eligibility could not be verified; no clipboard access.')
             logging.getLogger('keyswitcher').info('Native Win32 Edit route (experimental).')
+            if mode == "instant":
+                return DirectOutcome(*convert_native_edit(native, source, target, delay_ms, mode=mode))
             return DirectOutcome(*convert_native_edit(native, source, target, delay_ms))
         try:
             selection = reader.read(focus)
         except NoSelection:
             return DirectOutcome('no_text', 'No selected text.')
         except SelectionUnavailable:
-            if omnibox_identity is None and control_class == 'native-edit-context':
+            if mode == 'animated' and omnibox_identity is None and control_class == 'native-edit-context':
                 return DirectOutcome('fallback', 'Selection is not exposed.', guard)
             return DirectOutcome('direct_unavailable', 'Editor does not expose a verified selection; clipboard was not accessed.')
 
@@ -182,13 +348,54 @@ def _try_direct_conversion(source, target, window, *, delay_ms, timing, omnibox_
         converted = normalize_line_endings(converted)
         if len(original) != len(converted):
             raise UnsafeSelection("Conversion changes the number of characters.")
+        before, after = reader.document_context(selection)
+        # Select the safe strategy before any edit. Never batch input in Notepad.
+        notepad_fast_path = mode == "instant" and expected_class == 'RichEditD2DPT'
+        telegram_multiline = (mode == "instant" and profile == "telegram"
+                              and any(c in original for c in ("\n", "\r", "\t")))
+        if notepad_fast_path:
+            native_result = _try_notepad_native(reader, selection, guard, window, focus,
+                                                before, after, source, target, timing)
+            if native_result is not None:
+                return native_result
+            delay_ms = 0
+            logging.getLogger('keyswitcher').info(
+                'Instant requested: Notepad uses verified character input with zero animation delay.')
+        if telegram_multiline:
+            logging.getLogger('keyswitcher').info(
+                'Instant requested: Telegram multiline uses verified Unicode spans.')
+            return _telegram_instant_multiline(reader, selection, guard, before, after, original, converted, timing)
+        if mode == "instant" and not notepad_fast_path:
+            # A single SendInput batch is not an atomic editor transaction.
+            # Never send control characters or re-submit an unacknowledged batch.
+            if len(original) > 256 or any(c in original for c in ('\n', '\r', '\t')):
+                return DirectOutcome('direct_unavailable',
+                    'Instant UIA requires a single-line selection of at most 256 characters; use Animated mode.')
+            if (omnibox_identity is not None or profile in ('windows_search', 'explorer_address')) and any(
+                    c in before + original + after for c in ('\n', '\r', '\t')):
+                raise UnsafeSelection('Unsupported single-line system field.')
+            try:
+                events = build_unicode_inputs(converted)
+            except ValueError:
+                return DirectOutcome('direct_unavailable', 'Instant Unicode input is not supported for this selection.')
+            reader.revalidate(selection, expected_context=(before, after))
+            guard()
+            try:
+                with timing.phase('submit'):
+                    timing.submitted += 1
+                    send_unicode_inputs(events)
+                with timing.phase('ack'):
+                    wait_for_edit(reader, element, guard, before + converted + after, before + converted)
+                timing.completed += 1
+            except Exception as error:
+                raise InputVerificationError('Instant Unicode input could not be verified; check the document. Do not retry automatically.') from error
+            return DirectOutcome('input_verified', 'Instant Unicode conversion verified by the editor.')
         try:
             steps = [(index, old, new, build_unicode_inputs(new))
                      for index, (old, new) in enumerate(zip(original, converted))
                      if old != new]
         except ValueError as error:
             raise UnsafeSelection("Selection is outside direct input limits.") from error
-        before, after = reader.document_context(selection)
         if omnibox_identity is not None:
             # Experimental native toolbar path: require all character ranges before
             # the first write. Do not edit long or multiline address-field selections.

@@ -2,6 +2,7 @@ export const HOST = 'com.keyswitcher.desktop';
 export function validSettings(s) {
     return s?.version === 1 && s.running === true && Number.isInteger(s.animation?.delay_ms) &&
         s.animation.delay_ms >= 0 && s.animation.delay_ms <= 150 &&
+        ["animated", "instant"].includes(s.animation?.mode === undefined ? "animated" : s.animation.mode) &&
         typeof s.enabled?.en_to_ru === 'boolean' && typeof s.enabled?.ru_to_en === 'boolean';
 }
 export async function desktopSettings(runtime = chrome.runtime) {

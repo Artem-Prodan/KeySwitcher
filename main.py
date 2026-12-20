@@ -134,7 +134,7 @@ def run_engine(stop_event=None, activity=None):
         try:
             router = ConversionRouter(route_snapshot,
                 {direction: hotkeys[direction]["enabled"] for direction in CONVERSION_DIRECTIONS},
-                settings["animation"]["delay_ms"])
+                settings["animation"]["delay_ms"], mode=settings["animation"]["mode"])
             ipc = LocalIPC(settings, router=router, worker_context=worker_focus_session).start()
             logger.info("Local adapter IPC started.")
         except (OSError, KeyError, RuntimeError) as error:
@@ -237,6 +237,7 @@ def run_engine(stop_event=None, activity=None):
                 expected_window=target_window,
                 allow_clipboard_fallback=settings["conversion"]["allow_clipboard_fallback"] if omnibox is None else False,
                 animation_delay_ms=settings["animation"]["delay_ms"],
+                conversion_mode=settings["animation"]["mode"],
                 omnibox_identity=omnibox
             )
 

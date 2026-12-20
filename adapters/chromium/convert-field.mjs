@@ -1,5 +1,6 @@
 // This function is serialized into the active page. Keep it self-contained.
-export async function convertActiveField(map, delay = 25, routeId = null) {
+export async function convertActiveField(map, delay = 25, routeId = null, mode = "animated") {
+    if (!["animated", "instant"].includes(mode)) return "unsupported";
     // Route checks contain only a one-use ID; no field data leaves the page.
     const routeValid = async () => {
         if (routeId === null) return true;
@@ -67,14 +68,14 @@ export async function convertActiveField(map, delay = 25, routeId = null) {
             };
             return compare(JSON.parse(before),JSON.parse(after)) || 'structure';
         };
-        const snapshot = (index = -1, replacement = "") => {
+        const snapshot = (index = -1, replacement = "", length = 1) => {
             let base = 0;
             const shape = node => {
                 if (node.nodeType === Node.TEXT_NODE) {
                     let value = node.data;
                     if (index >= base && index < base + value.length) {
                         const i = index - base;
-                        value = value.slice(0, i) + replacement + value.slice(i + 1);
+                        value = value.slice(0, i) + replacement + value.slice(i + length);
                     }
                     base += node.length;
                     return ["#text", value];
@@ -139,37 +140,94 @@ export async function convertActiveField(map, delay = 25, routeId = null) {
         };
         const events=['keydown','pointerdown','beforeinput','input','focusout','compositionstart','paste','cut','drop'];
         for (const event of events) document.addEventListener(event,interrupt,true);
-        const valid = () => {
-            const s=selection();
-            return !interrupted && eligible() && host.textContent===expected && snapshot()===structure && s?.[0]===a && s?.[1]===b;
+        const invalidReason = () => {
+            if (interrupted) return 'interrupted';
+            if (!eligible()) return 'focus-or-eligibility';
+            if (host.textContent !== expected) return 'text';
+            if (snapshot() !== structure) return 'structure';
+            const s = selection();
+            if (s?.[0] !== a || s?.[1] !== b) return 'selection';
+            return null;
+        };
+        const check = async stage => {
+            let reason = invalidReason();
+            if (reason) return 'changed:' + stage + '-' + reason;
+            if (routeId !== null && !await routeValid()) return 'changed:' + stage + '-guard';
+            reason = invalidReason();
+            return reason ? 'changed:' + stage + '-' + reason : null;
+        };
+        const spanAt = (from, to) => {
+            const first = rangeAt(from), last = rangeAt(to - 1);
+            if (!first || !last || first.startContainer !== last.endContainer) return null;
+            const range = document.createRange();
+            range.setStart(first.startContainer, first.startOffset);
+            range.setEnd(last.endContainer, last.endOffset);
+            return range.toString() === expected.slice(from, to) ? range : null;
         };
         try {
-            for (const [i,replacement] of changes) {
-                if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return 'changed';
-                const r=rangeAt(i);
-                if (!r || r.toString()!==expected[i]) return 'changed';
-                const s=document.getSelection(); s.removeAllRanges(); s.addRange(r); a=i;b=i+1;
-                await new Promise(resolve=>setTimeout(resolve,delay));
-                if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return 'changed';
-                structure = snapshot(i, replacement);
-            // Native browser editing, not innerHTML or clipboard manipulation.
-                editing=true;
+            let edits = changes.map(([i, replacement]) => [i, i + 1, replacement]);
+            if (mode === 'instant') {
+                // One native operation per contiguous changed run within a text node.
+                // Never reinsert block boundaries, line breaks, or untouched whitespace.
+                // Preflight the entire plan, then rebuild each range after previous edits.
+                const selected = document.getSelection()?.getRangeAt(0);
+                if (!selected || selected.toString() !== expected.slice(start, end))
+                    return 'instant-unsupported';
+                const whole = spanAt(start, end);
+                const original = expected.slice(start, end);
+                const replacement = Array.from(original, c => Object.hasOwn(map,c) ? map[c] : c).join('');
+                if (whole && !/[\r\n\t]/.test(original) && !/[\r\n\t]/.test(replacement) && replacement.length === end-start) {
+                    edits = [[start, end, replacement]];
+                } else {
+                    edits = [];
+                    let lastNode = null;
+                    for (const [i, value] of changes) {
+                        if (/[\r\n\t]/.test(value) || /[\r\n\t]/.test(expected[i])) return 'instant-unsupported';
+                        const node = rangeAt(i)?.startContainer;
+                        if (!node) return 'instant-unsupported';
+                        const last = edits.at(-1);
+                        if (last && last[1] === i && node === lastNode) {
+                            last[1] = i + 1;
+                            last[2] += value;
+                        } else edits.push([i, i + 1, value]);
+                        lastNode = node;
+                    }
+                }
+                if (!edits.every(([from,to,value]) => value.length === to-from && spanAt(from,to))) return 'instant-unsupported';
+            }
+            for (const [from,to,replacement] of edits) {
+                const initialError = await check('before-select');
+                if (initialError) return initialError;
+                const range = spanAt(from,to);
+                if (!range) return 'changed:before-select-range';
+                const sel = document.getSelection();
+                sel.removeAllRanges(); sel.addRange(range); a=from; b=to;
+                if (mode === 'animated') await new Promise(resolve => setTimeout(resolve,delay));
+                const selectError = await check('before-write');
+                if (selectError) return selectError;
+                const finalReason = invalidReason();
+                if (finalReason) return 'changed:before-write-' + finalReason;
+                // Check the fresh selected text and node boundaries after the guard.
+                const actualRange = document.getSelection()?.getRangeAt(0);
+                if (!actualRange || actualRange.toString() !== expected.slice(from,to)) return 'changed:before-write-range';
+                const desiredStructure = snapshot(from, replacement, to-from);
+                const desired = expected.slice(0,from)+replacement+expected.slice(to);
+                editing = true;
                 let applied;
-                try { applied=document.execCommand('insertText',false,replacement); }
-                finally { editing=false; }
-                expected=expected.slice(0,i)+replacement+expected.slice(i+1); a=b=i+1;
-                await new Promise(resolve=>setTimeout(resolve,0));
-                // Report the failed postcondition without exposing page content.
+                try { applied = document.execCommand('insertText',false,replacement); }
+                finally { editing = false; }
+                await new Promise(resolve => setTimeout(resolve,0));
                 const failures = [];
                 if (!applied) failures.push('command');
                 if (interrupted) failures.push('interrupted');
                 if (!eligible()) failures.push('focus-or-eligibility');
-                if (host.textContent !== expected) failures.push('text');
+                if (host.textContent !== desired) failures.push('text');
                 const actualStructure = snapshot();
-                if (actualStructure !== structure) failures.push(structureDifference(structure, actualStructure));
+                if (actualStructure !== desiredStructure) failures.push(structureDifference(desiredStructure, actualStructure));
                 const actual = selection();
-                if (actual?.[0] !== a || actual?.[1] !== b) failures.push('caret');
+                if (actual?.[0] !== to || actual?.[1] !== to) failures.push('caret');
                 if (failures.length) return 'unverified:' + failures.join(',');
+                expected = desired; structure = desiredStructure; a=b=to;
             }
             return 'verified-dom';
         } finally {
@@ -203,11 +261,36 @@ export async function convertActiveField(map, delay = 25, routeId = null) {
     if (converted.length !== original.length) return "unsupported";
     if (!Number.isInteger(delay) || delay < 0 || delay > 150) return "unsupported";
     let expected = value, a = start, b = end, interrupted = false;
-    const interrupt = event => { if (event.isTrusted) interrupted = true; };
+    let editing = false;
+    const interrupt = event => {
+        if (event.isTrusted && !(editing && (event.type === "input" || event.type === "beforeinput") && event.target === field)) interrupted = true;
+    };
     const events = ["keydown", "pointerdown", "beforeinput", "input", "focusout"];
     for (const name of events) document.addEventListener(name, interrupt, true);
     const valid = () => !interrupted && eligible() && field.value === expected && field.selectionStart === a && field.selectionEnd === b;
     try {
+        if (!document.queryCommandSupported("insertText")) return mode === "instant" ? "instant-unsupported" : "unsupported";
+        if (mode === "instant") {
+            if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return "changed";
+            // Respect the same cancelable pre-edit event as the animated path.
+            if (!field.dispatchEvent(new InputEvent("beforeinput", {
+                inputType: "insertReplacementText", data: converted, bubbles: true, cancelable: true, composed: true,
+            }))) return "cancelled";
+            if (!valid()) return "changed";
+            // Native edit preserves browser undo where the host supports it. Never retry.
+            let applied;
+            editing = true;
+            try { applied = document.execCommand("insertText", false, converted); }
+            finally { editing = false; }
+            expected = value.slice(0,start) + converted + value.slice(end);
+            a = b = start + converted.length;
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!applied || !valid()) return "unverified";
+            if (routeId !== null && !await routeValid()) return "changed";
+            if (!valid()) return "changed";
+            field.setSelectionRange(start,end);
+            return eligible() && field.value === expected && field.selectionStart === start && field.selectionEnd === end ? "verified-dom" : "unverified";
+        }
         for (let i = 0; i < original.length; i++) {
             if (original[i] === converted[i]) continue;
             if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return "changed";
@@ -219,13 +302,16 @@ export async function convertActiveField(map, delay = 25, routeId = null) {
                 inputType: "insertReplacementText", data: converted[i], bubbles: true, cancelable: true, composed: true,
             }))) return "cancelled";
             if (!valid()) return "changed";
-            field.setRangeText(converted[i], a, b, "select");
+            // Native edit, not setRangeText: programmatic value changes are not
+            // reliably recorded in the browser's Undo history. Do not retry.
+            let applied;
+            editing = true;
+            try { applied = document.execCommand("insertText", false, converted[i]); }
+            finally { editing = false; }
             expected = expected.slice(0,a) + converted[i] + expected.slice(b);
-            field.dispatchEvent(new InputEvent("input", {
-                inputType: "insertReplacementText", data: converted[i], bubbles: true, composed: true,
-            }));
+            a = b = start + i + 1;
             await new Promise(resolve => setTimeout(resolve, 0));
-            if (!valid()) return "unverified";
+            if (!applied || !valid()) return "unverified";
         }
         if (!valid() || (routeId !== null && !await routeValid()) || !valid()) return "changed";
         field.setSelectionRange(start,end);

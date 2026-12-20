@@ -72,7 +72,8 @@ class LocalIPC:
         self.payload = {
             "version": PROTOCOL,
             "running": True,
-            "animation": {"delay_ms": settings["animation"]["delay_ms"]},
+            "animation": {"delay_ms": settings["animation"]["delay_ms"],
+                          "mode": settings["animation"].get("mode", "animated")},
             "enabled": {direction: settings["hotkeys"][direction]["enabled"]
                         for direction in ("en_to_ru", "ru_to_en")},
         }

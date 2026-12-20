@@ -7,7 +7,8 @@ function convertText(text, direction) {
     const map = layouts[direction];
     return Array.from(text, char => Object.hasOwn(map, char) ? map[char] : char).join("");
 }
-async function convertSelection(vscode, direction, delay = 25, token = {isCancellationRequested: false}, routeGuard = null) {
+async function convertSelection(vscode, direction, delay = 25, token = {isCancellationRequested: false}, routeGuard = null, mode = "animated") {
+    if (!["animated", "instant"].includes(mode)) throw new Error("Invalid conversion mode");
     if (!Number.isInteger(delay) || delay < 0 || delay > 150) throw new Error("Invalid animation delay");
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.isClosed || !["file", "untitled"].includes(editor.document.uri.scheme)) return "No eligible editor.";
@@ -23,6 +24,21 @@ async function convertSelection(vscode, direction, delay = 25, token = {isCancel
     const valid = () => !token.isCancellationRequested && vscode.window.state.focused && vscode.window.activeTextEditor === editor && !doc.isClosed && doc.version === version && editor.selections.length === 1 && editor.selection.isEqual(selection);
     const stopped = () => `Stopped after ${completed} verified characters; inspect the document.`;
     if (!valid()) return stopped();
+    if (mode === "instant") {
+        if ((routeGuard && !await routeGuard()) || !valid() || doc.getText(originalSelection) !== original) return stopped();
+        const applied = await editor.edit(builder => builder.replace(originalSelection, converted), {undoStopBefore: true, undoStopAfter: true});
+        if (!applied) return stopped();
+        expected = expected.slice(0,base) + converted + expected.slice(base+original.length);
+        if (doc.version !== version+1 || doc.getText() !== expected) return "Edit not verified; inspect the document.";
+        version = doc.version;
+        completed = steps.length;
+        const actual = editor.selection, end = originalSelection.end;
+        if (editor.selections.length !== 1 || (!actual.isEqual(originalSelection) && !actual.isEqual(new vscode.Selection(end,end)))) return stopped();
+        selection = actual;
+        if (!valid() || (routeGuard && !await routeGuard()) || !valid()) return stopped();
+        editor.selection = originalSelection;
+        return "Selection converted and verified.";
+    }
     for (const i of steps) {
         if (!valid() || (routeGuard && !await routeGuard()) || !valid()) return stopped();
         const start = doc.positionAt(base+i), end = doc.positionAt(base+i+1);
